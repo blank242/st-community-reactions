@@ -10,8 +10,9 @@
         Object.freeze({ id: 'phoneCall', label: 'Phone', homeLabel: 'Phone', iconClass: 'crx-phone-call-icon', action: 'noop' }),
         Object.freeze({ id: 'iMessage', label: 'iMessage', homeLabel: 'iMessage', iconClass: 'crx-phone-message-icon', action: 'noop' }),
         Object.freeze({ id: 'appleMusic', label: 'Apple Music', homeLabel: 'Music', iconClass: 'crx-phone-music-icon', action: 'noop' }),
-        Object.freeze({ id: 'setting', label: 'Setting', homeLabel: 'Setting', iconClass: 'crx-phone-setting-icon', action: 'wallpaperSettings' }),
+        Object.freeze({ id: 'setting', label: 'Setting', homeLabel: 'Setting', iconClass: 'crx-phone-setting-icon' }),
         Object.freeze({ id: 'generate', label: '생성하기', homeLabel: '생성하기', iconClass: 'crx-phone-generate-icon', action: 'openGenerator' }),
+        Object.freeze({ id: 'collectionView', label: '모아보기', homeLabel: '모아보기', iconClass: 'crx-phone-collection-icon' }),
     ]);
 
     for (const meta of STATIC_APPS) {
@@ -48,6 +49,24 @@
                 if (meta.id === 'generate') {
                     return `
         <section class="crx-phone-app crx-phone-composer-app" data-phone-app="${escapeHtml(app.app_id)}">
+            <div class="crx-phone-composer-placeholder">
+                <span>${escapeHtml(app.app_home_label)}</span>
+            </div>
+        </section>
+    `;
+                }
+                if (meta.id === 'setting') {
+                    return `
+        <section class="crx-phone-app crx-phone-settings-app" data-phone-app="${escapeHtml(app.app_id)}">
+            <div class="crx-phone-composer-placeholder">
+                <span>${escapeHtml(app.app_home_label)}</span>
+            </div>
+        </section>
+    `;
+                }
+                if (meta.id === 'collectionView') {
+                    return `
+        <section class="crx-phone-app crx-phone-collection-app" data-phone-app="${escapeHtml(app.app_id)}">
             <div class="crx-phone-composer-placeholder">
                 <span>${escapeHtml(app.app_home_label)}</span>
             </div>

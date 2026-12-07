@@ -9,7 +9,7 @@ globalThis.CommunityReactionsPhoneHome = (() => {
         } = deps;
 
         const PHONE_DOCK_APPS = Object.freeze([
-            Object.freeze({ app_id: 'communityFolder', app_label: '커뮤니티', app_home_label: '커뮤니티' }),
+            Object.freeze({ app_id: 'collectionView', app_label: '모아보기', app_home_label: '모아보기' }),
             Object.freeze({ app_id: 'googleSearch', app_label: 'Safari', app_home_label: 'Safari' }),
             Object.freeze({ app_id: 'setting', app_label: 'Setting', app_home_label: 'Setting' }),
             Object.freeze({ app_id: 'close', app_label: '종료', app_home_label: '종료' }),
@@ -31,12 +31,13 @@ globalThis.CommunityReactionsPhoneHome = (() => {
 
         function buildPhoneHomePromptRule(input, context) {
             const unit = context.countryContext?.isAmerican ? 'Fahrenheit' : 'Celsius';
+            const phoneOwnerName = String(context.phoneOwnerName || input?.character_name || '{{char}}').trim() || '{{char}}';
             return `
 Phone home screen structured data rules:
 - Every phone-generation response must include a top-level "home" object with a "weather" object.
-- Infer weather from the selected chat excerpt, character nationality/culture, setting, season, mood, and supplemental context.
-- If the excerpt does not explicitly state city or weather, choose a plausible current city and weather for the character; never omit this object and never use null values.
-- Use ${unit} temperatures for this character.
+- The weather widget belongs to ${phoneOwnerName}'s phone. Infer weather from ${phoneOwnerName}'s location, nationality/culture, setting, season, mood, and supplemental context.
+- If the excerpt does not explicitly state city or weather, choose a plausible current city and weather for ${phoneOwnerName}; never omit this object and never use null values.
+- Use ${unit} temperatures for ${phoneOwnerName}.
 - "city" should be a concise iPhone Weather widget location.
 - "temperature", "high", and "low" must be numbers without the degree symbol.
 - "condition" and "details" should be short iPhone-style weather text.
@@ -154,8 +155,8 @@ Phone home screen structured data rules:
             const home = getPhoneHomeData(apps);
             const weather = normalizeWeatherPayload(home.weather);
             const communityApps = apps.filter(isCommunityHomeApp);
-            const homeApps = apps.filter(app => !PHONE_DOCK_APP_IDS.has(app.app_id) && !isCommunityHomeApp(app));
-            const homeAppIcons = homeApps
+            const otherHomeApps = apps.filter(app => !PHONE_DOCK_APP_IDS.has(app.app_id) && !isCommunityHomeApp(app));
+            const homeAppIcons = [...communityApps, ...otherHomeApps]
                 .map(app => renderHomeIcon(app))
                 .join('');
             return `
@@ -171,9 +172,8 @@ Phone home screen structured data rules:
                 </div>
                 ${homeAppIcons}
             </div>
-            ${communityApps.length ? renderCommunityFolderLayer(communityApps, renderHomeIcon) : ''}
             <div class="crx-phone-app-bar">
-                ${PHONE_DOCK_APPS.map(dockApp => renderPhoneDockIcon(apps.find(app => app.app_id === dockApp.app_id) || createStaticAppData(dockApp), communityApps)).join('')}
+                ${PHONE_DOCK_APPS.map(dockApp => renderPhoneDockIcon(apps.find(app => app.app_id === dockApp.app_id) || createStaticAppData(dockApp))).join('')}
             </div>
         </div>
     `;
@@ -303,6 +303,13 @@ Phone home screen structured data rules:
                 return `
             <button class="crx-phone-app-icon crx-phone-dock-icon" type="button" data-phone-action="close" aria-label="종료" title="종료">
                 <span class="crx-phone-app-icon-pic crx-phone-power-icon" aria-hidden="true"><i class="fa-solid fa-power-off"></i></span>
+            </button>
+        `;
+            }
+            if (app.app_id === 'collectionView') {
+                return `
+            <button class="crx-phone-app-icon crx-phone-dock-icon" type="button" data-phone-app="collectionView"${renderPhoneBadgeAttribute(app.notification_badge)} aria-label="모아보기 열기" title="모아보기">
+                <span class="crx-phone-app-icon-pic crx-phone-collection-icon" aria-hidden="true"><i class="fa-solid fa-layer-group"></i></span>
             </button>
         `;
             }

@@ -55,8 +55,10 @@
 
             function renderHomeIcon(app) {
                 const label = app?.app_home_label || meta.label;
+                const badgeCount = Math.floor(Number(app?.notification_badge || 0));
+                const badgeAttribute = Number.isFinite(badgeCount) && badgeCount > 0 ? ` data-phone-badge="${escapeHtml(badgeCount)}"` : '';
                 return `
-            <button class="crx-phone-app-icon" type="button" data-phone-app="${escapeHtml(meta.id)}" data-phone-action="openCommunityApp" data-crx-community-app="${escapeHtml(meta.appKey)}" aria-label="${escapeHtml(label)} 열기">
+            <button class="crx-phone-app-icon" type="button" data-phone-app="${escapeHtml(meta.id)}" data-phone-action="openCommunityApp" data-crx-community-app="${escapeHtml(meta.appKey)}"${badgeAttribute} aria-label="${escapeHtml(label)} 열기">
                 <span class="crx-phone-app-icon-pic crx-phone-community-icon ${escapeHtml(meta.iconClass)}" aria-hidden="true"></span>
                 <span>${escapeHtml(label)}</span>
             </button>

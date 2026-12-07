@@ -51,6 +51,7 @@
                 selectedCountryLabel,
                 languageLabel,
                 needsTranslation,
+                phoneOwnerName,
                 supplementalRule,
                 customPromptRule,
                 homePromptRule,
@@ -61,6 +62,7 @@
             const currency = getPaymentCurrency(input);
             const zeroDisplay = formatMoney(0, currency);
             const examplePayment = formatMoney(currency.fractionDigits ? -12.34 : -12000, currency);
+            const ownerJson = JSON.stringify(phoneOwnerName);
             const amountDisplayRule = currency.code === 'KRW' && theme === 'kbKookmin'
                 ? '- For KB/KRW, every transaction display_amount field must be signed numeric text only, such as "+12,000" for income or "-12,000" for expenses. Do not include currency symbols, backslashes, or unit words.'
                 : '- Transaction display_amount fields should use the natural local currency format with an explicit leading + for income and - for expenses.';
@@ -75,6 +77,7 @@ The selected chat excerpt is canon context from the character's world:
 ${transcript}
 
 Application to generate: Payment history.
+Phone and banking account owner whose data must be generated: ${phoneOwnerName}.
 Character nationality/culture: ${countryLabel}.
 User selected country option: ${selectedCountryLabel}.
 Output language: ${languageLabel}.
@@ -86,22 +89,26 @@ ${supplementalRule}
 ${homePromptRule}
 
 Payment history rules:
-- Generate the character's plausible current total assets.
-- Generate the character's plausible current card or payment total for this month.
-- Generate exactly 10 recent banking/payment transactions.
-- Each transaction needs a payment description, a short character-written detail note, signed amount, and time.
-- Include expenses, income, deposits, refunds, transfers, bills, subscriptions, or other realistic entries as appropriate for the character and context.
+- Generate only ${phoneOwnerName}'s own banking/payment snapshot. The total assets, monthly payment total, cards, balances, deposits, transfers, and transaction list all belong to ${phoneOwnerName}.
+- The selected chat excerpt can include {{user}}, the player, narrator, or other participants. Treat them only as context or people related to ${phoneOwnerName}'s life; never generate {{user}}'s bank account, {{user}}'s purchases, {{user}}'s balance, or {{user}}'s point of view.
+- Generate ${phoneOwnerName}'s plausible current total assets.
+- Generate ${phoneOwnerName}'s plausible current card or payment total for this month.
+- Generate exactly 10 recent banking/payment transactions from ${phoneOwnerName}'s account/card history.
+- Each transaction needs a payment description, a short detail note written by ${phoneOwnerName}, signed amount, and time.
+- Include expenses, income, deposits, refunds, transfers, bills, subscriptions, or other realistic entries as appropriate for ${phoneOwnerName} and context.
 - The prefix for the "amount" and "display_amount" values depends on the transaction type. Use "-" for expenses/outgoing money and "+" for income/incoming money. Do not force every transaction to be an expense.
 - "description" should be a concise merchant/payee label such as a store, service, subscription, person, or bill.
-- "detail_note" is a brief memo written by the character that explains what the transaction was for. Keep it concrete, personal, and one short sentence fragment.
-- Transactions must reflect the selected chat excerpt, the character's lifestyle, and ordinary phone payment history.
+- "detail_note" is a brief memo written by ${phoneOwnerName} that explains what the transaction was for. Keep it concrete, personal, and one short sentence fragment. Do not write this memo from {{user}}'s point of view.
+- Transactions must reflect the selected chat excerpt, ${phoneOwnerName}'s lifestyle, and ${phoneOwnerName}'s ordinary phone payment history.
+- If a transaction involves {{user}} or another person, that person is only the payee, payer, gift recipient, companion, or reason; the account owner remains ${phoneOwnerName}.
 - If the in-story current date/time is clear, transaction times must be recent relative to that in-story time. If it is not clear, use the current real timestamp as the fallback reference.
 - Use realistic merchants, payroll, deposits, refunds, subscriptions, transport, food, supplies, medical, hobby, work, bills, or story-specific payments when appropriate.
-- Amounts, time format, wording, and context must match the character nationality/culture.
+- Amounts, time format, wording, and context must match ${phoneOwnerName}'s nationality/culture.
 - For Bank of America, "time_label" must use "DD MMM hh:mm:ss", such as "23 MAR 13:02:44".
 - For KB Kookmin, "time_label" must use "MM.DD hh:mm:ss", such as "03.23 13:02:44".
 ${translationRule}
 - Use ${theme === 'bankOfAmerica' ? '"bankOfAmerica"' : '"kbKookmin"'} as "bank_theme".
+- Set "character_name" exactly to ${ownerJson}.
 - Set "currency_code" and "currency_symbol" to the correct local currency for ${countryLabel}; for American characters, use "USD" and "$".
 ${amountDisplayRule}
 - Do not include markdown, icons, emoji, HTML, CSS, comments, or extra keys outside the schema.
@@ -127,6 +134,7 @@ Rules:
   },
   "payment": {
     "bank_theme": "${theme}",
+    "character_name": ${ownerJson},
     "currency_code": "${currency.code}",
     "currency_symbol": "${currency.symbol}",
     "total_assets": { "amount": 0, "display": "${zeroDisplay}" },
@@ -219,26 +227,34 @@ Rules:
         function renderBofaPaymentHeader(payment, copy, hasTranslation) {
             return `
                 <header class="crx-phone-payment-header crx-phone-payment-header-bofa">
-                    <div class="crx-phone-payment-header-copy">
-                        <strong>${escapeHtml(copy.owner)}</strong>
-                    </div>
-                    <div>
-                        <button class="crx-phone-payment-menu" type="button" aria-label="메뉴"><i class="fa-solid fa-bars" id="crx-daum-edit"></i></button>
-                        <button class="crx-phone-payment-translate is-icon-only" type="button" aria-label="${escapeHtml(PAYMENT_TEXT.translate)}" aria-pressed="false"${hasTranslation ? '' : ' hidden'}><i class="fa-solid fa-language" aria-hidden="true"></i></button>
+                    <div class="crx-phone-payment-header-sticky">
+                        <button class="crx-icon-button crx-back-home-button crx-phone-payment-home-button" type="button" aria-label="휴대폰 홈으로"><i class="fa-solid fa-chevron-left"></i></button>
+                        <div>
+                            <button class="crx-phone-payment-menu" type="button" aria-label="메뉴"><i class="fa-solid fa-bars" id="crx-daum-edit"></i></button>
+                            <button class="crx-phone-payment-translate is-icon-only" type="button" aria-label="${escapeHtml(PAYMENT_TEXT.translate)}" aria-pressed="false"${hasTranslation ? '' : ' hidden'}><i class="fa-solid fa-language" aria-hidden="true"></i></button>
+                        </div>
                     </div>
                 </header>
+                <div class="crx-phone-payment-header-copy">
+                    <strong>${escapeHtml(copy.owner)}</strong>
+                </div>
             `;
         }
 
         function renderKbPaymentHeader(payment, copy, hasTranslation) {
             return `
                 <header class="crx-phone-payment-header crx-phone-payment-header-kb">
-                    <div class="crx-phone-payment-header-copy">
-                        <span>${escapeHtml(payment.bank_label || PAYMENT_BANKS.kbKookmin.label)}</span>
-                        <strong>${escapeHtml(copy.owner)}</strong>
+                    <div class="crx-phone-payment-header-sticky">
+                        <button class="crx-icon-button crx-back-home-button crx-phone-payment-home-button" type="button" aria-label="휴대폰 홈으로"><i class="fa-solid fa-chevron-left"></i></button>
+                        <div>
+                            <button class="crx-phone-payment-menu" type="button" aria-label="메뉴"><i class="fa-solid fa-bars" id="crx-daum-edit"></i></button>
+                        </div>
                     </div>
-                    <button class="crx-phone-payment-menu" type="button" aria-label="메뉴"><i class="fa-solid fa-bars" id="crx-daum-edit"></i></button>
                 </header>
+                <div class="crx-phone-payment-header-copy">
+                    <span>${escapeHtml(payment.bank_label || PAYMENT_BANKS.kbKookmin.label)}</span>
+                    <strong>${escapeHtml(copy.owner)}</strong>
+                </div>
             `;
         }
 
@@ -533,6 +549,7 @@ Rules:
             renderApp: renderPaymentHistoryApp,
             renderHomeIcon,
             renderPaymentTransactionBatch,
+            renderBankScreen: renderPaymentBankScreen,
         };
     });
 })();

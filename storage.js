@@ -46,6 +46,10 @@ globalThis.CommunityReactionsStorage = (() => {
         return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
     }
 
+    function normalizeAutoGenerationSettingsShape(value) {
+        return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+    }
+
     function withDefaultNpcTopics(index) {
         const npcTopics = Array.isArray(index?.npc_topics) ? index.npc_topics : [];
         const normalizedTopics = npcTopics.map(topic => {
@@ -146,6 +150,8 @@ globalThis.CommunityReactionsStorage = (() => {
                 reader_communities: [],
                 reader_site_options: {},
                 phone_app_options: {},
+                auto_generation: {},
+                widget_enabled: false,
             };
         }
 
@@ -184,7 +190,11 @@ globalThis.CommunityReactionsStorage = (() => {
             });
 
             if (!response.ok) {
-                throw new Error(await response.text());
+                const message = await response.text();
+                const error = new Error(message || `Failed to read ${path}: HTTP ${response.status}`);
+                error.status = response.status;
+                error.path = path;
+                throw error;
             }
 
             return response.json();
@@ -204,7 +214,7 @@ globalThis.CommunityReactionsStorage = (() => {
             try {
                 const index = await readJson(filePath(indexFileName(chatPk)));
                 if (!Array.isArray(index.items)) {
-                    return createEmptyIndex(chatPk);
+                    throw new Error(`Invalid community reactions index for ${chatPk}: missing items array`);
                 }
                 if (!Array.isArray(index.npc_topics)) {
                     index.npc_topics = [];
@@ -214,32 +224,25 @@ globalThis.CommunityReactionsStorage = (() => {
                 }
                 index.reader_site_options = normalizeReaderSiteOptionsMap(index.reader_site_options);
                 index.phone_app_options = normalizePhoneAppOptionsMap(index.phone_app_options);
+                index.auto_generation = normalizeAutoGenerationSettingsShape(index.auto_generation);
+                index.widget_enabled = Boolean(index.widget_enabled);
                 const indexWithDefaults = withDefaultNpcTopics(index);
                 indexWithDefaults.items.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
                 return indexWithDefaults;
-            } catch {
-                return createEmptyIndex(chatPk);
+            } catch (error) {
+                if (error?.status === 404) {
+                    return createEmptyIndex(chatPk);
+                }
+                console.error('[Community Reactions] Failed to load saved index. Refusing to create an empty replacement.', error);
+                throw error;
             }
         }
 
-        async function saveIndex(index, fallbackChatPk = null) {
-            const chatPk = index?.chat_pk || fallbackChatPk;
-            const normalizedIndex = withDefaultNpcTopics({
-                ...createEmptyIndex(chatPk),
-                ...index,
-                reader_communities: Array.isArray(index?.reader_communities) ? index.reader_communities : [],
-                reader_site_options: normalizeReaderSiteOptionsMap(index?.reader_site_options),
-                phone_app_options: normalizePhoneAppOptionsMap(index?.phone_app_options),
-                items: Array.isArray(index?.items) ? index.items : [],
-            });
-            await uploadJson(indexFileName(chatPk), normalizedIndex);
-        }
-
         async function saveResult(result) {
+            const index = await loadIndex(result.chat_pk);
             const itemName = itemFileName(result.chat_pk, result.generation, result.id, result.created_at);
             await uploadJson(itemName, result);
 
-            const index = await loadIndex(result.chat_pk);
             const item = {
                 id: result.id,
                 path: filePath(itemName),
@@ -260,6 +263,9 @@ globalThis.CommunityReactionsStorage = (() => {
                 preserve_original: Boolean(result.generation.preserve_original),
                 has_anti: Boolean(result.generation.has_anti),
                 media_type: result.generation.media_type,
+                range_start: Number(result.generation.range_start) || 0,
+                range_end: Number(result.generation.range_end) || 0,
+                batch_id: result.generation.batch_id || '',
                 created_at: result.created_at,
                 post_count: result.generation.reaction_mode === 'phone'
                     ? getPhonePayloadCount(result)
@@ -271,6 +277,21 @@ globalThis.CommunityReactionsStorage = (() => {
             await saveIndex(index, result.chat_pk);
         }
 
+        async function saveIndex(index, fallbackChatPk = null) {
+            const chatPk = index?.chat_pk || fallbackChatPk;
+            const normalizedIndex = withDefaultNpcTopics({
+                ...createEmptyIndex(chatPk),
+                ...index,
+                reader_communities: Array.isArray(index?.reader_communities) ? index.reader_communities : [],
+                reader_site_options: normalizeReaderSiteOptionsMap(index?.reader_site_options),
+                phone_app_options: normalizePhoneAppOptionsMap(index?.phone_app_options),
+                auto_generation: normalizeAutoGenerationSettingsShape(index?.auto_generation),
+                widget_enabled: Boolean(index?.widget_enabled),
+                items: Array.isArray(index?.items) ? index.items : [],
+            });
+            await uploadJson(indexFileName(chatPk), normalizedIndex);
+        }
+
         async function updateResult(result) {
             const index = await loadIndex(result.chat_pk);
             const target = index.items.find(x => x.id === result.id);
@@ -278,6 +299,7 @@ globalThis.CommunityReactionsStorage = (() => {
             await uploadJson(itemName, result);
             if (target) {
                 target.path = filePath(itemName);
+                target.created_at = result.created_at;
                 target.post_count = result.generation?.reaction_mode === 'phone'
                     ? getPhonePayloadCount(result)
                     : result.posts.length;

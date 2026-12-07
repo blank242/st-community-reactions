@@ -3,7 +3,7 @@
     "loading_order": 101,
     "requires": [],
     "optional": ["connection-manager"],
-    "js": "index.js?v=20260628-options-generate-1",
+    "js": "index.js?v=20261206-reply-position-fix-1",
     "author": "blank242",
     "version": "2.0",
     "homePage": "",

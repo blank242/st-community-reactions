@@ -5,6 +5,9 @@ globalThis.CommunityReactionsExtension = (() => {
     const PHONE_WALLPAPER_FILE_NAME = 'crx__phone_wallpaper.webp';
     const PHONE_WALLPAPER_FILE_PATH = '/user/files/' + PHONE_WALLPAPER_FILE_NAME;
     const PHONE_WALLPAPER_STORAGE_KEY = MODULE_NAME + ':phone-wallpaper';
+    const REQUEST_PROFILE_STORAGE_KEY = MODULE_NAME + ':request-profile';
+    const UI_MODE_STORAGE_KEY = MODULE_NAME + ':ui-mode';
+    const PHONE_FULLSCREEN_STORAGE_KEY = MODULE_NAME + ':phone-fullscreen';
     const PHONE_WALLPAPER_MAX_DIMENSION = 1800;
     const EXTENSION_ENTRY_URL = (() => {
         const src = document.currentScript?.src;
@@ -22,7 +25,7 @@ globalThis.CommunityReactionsExtension = (() => {
             : new URL(`/scripts/extensions/third-party/${MODULE_NAME}/`, window.location.href).href;
     })();
     const EXTENSION_CACHE_VERSION = (() => {
-        const fallbackVersion = '20260628-options-generate-1';
+        const fallbackVersion = '2612062';
         if (!EXTENSION_ENTRY_URL) {
             return fallbackVersion;
         }
@@ -33,10 +36,15 @@ globalThis.CommunityReactionsExtension = (() => {
         }
     })();
     const PHONE_WALLPAPER_TEXT = Object.freeze({
-        title: '배경화면 설정',
+        title: '설정',
+        wallpaperTitle: '배경화면',
         image: '배경화면 이미지',
         upload: '이미지 업로드',
         defaultImage: '기본 이미지로 설정',
+        connectionProfile: '모델',
+        connectionProfileHint: '반응 생성 시 사용할 연결 프로필',
+        profileDefault: '카테고리 별 설정 따름',
+        profileSaved: '연결 프로필 설정을 저장했습니다.',
         close: '닫기',
         chooseImage: '업로드할 이미지를 선택하세요.',
         imageOnly: '이미지 파일만 업로드할 수 있습니다.',
@@ -264,6 +272,25 @@ globalThis.CommunityReactionsExtension = (() => {
     let prompts = null;
     let phone = null;
     let storage = null;
+    let autoGenerationInFlight = false;
+    const DEFAULT_AUTO_GENERATION_INTERVAL = 20;
+    const AUTO_GENERATION_POST_COUNT_OVERRIDES = Object.freeze({
+        twitter: { min: 4, max: 20 },
+        daumCafe: { min: 2, max: 10 },
+        everytime: { min: 2, max: 10 },
+        webNovelReview: { min: 2, max: 10 },
+        paymentHistory: { min: 2, max: 10 },
+    });
+
+    function resolveAutoGenerationPostCount(site, interval, fallback) {
+        const override = AUTO_GENERATION_POST_COUNT_OVERRIDES[site];
+        if (!override) {
+            return fallback;
+        }
+
+        const turns = Math.max(1, Math.round(Number(interval) || 1));
+        return Math.min(override.max, override.min * turns);
+    }
 
     function getCommunityRenderer(site = state.activeCommunity) {
         return communityRenderers?.[site] || communityRenderers?.twitter;
@@ -276,8 +303,15 @@ globalThis.CommunityReactionsExtension = (() => {
     const state = {
         viewerModal: null,
         postEditorModal: null,
+        postWriteModal: null,
+        commentWriteModal: null,
+        replyActionMenu: null,
+        headerMoreMenu: null,
         wallpaperModal: null,
-        phoneNotificationBadge: null,
+        basicModal: null,
+        widgetPopup: null,
+        phoneNotificationBadges: [],
+        pendingAutoGenerationResults: [],
         activeResult: null,
         activeIndex: null,
         viewerMode: '',
@@ -315,22 +349,35 @@ globalThis.CommunityReactionsExtension = (() => {
         return `${fileName}${separator}v=${encodeURIComponent(EXTENSION_CACHE_VERSION)}`;
     }
 
-    function loadExtensionScript(fileName) {
-        return new Promise((resolve, reject) => {
-            const src = new URL(fileName, EXTENSION_BASE_URL).href;
-            const existing = [...document.scripts].find(script => script.dataset.crxScript === src || script.src === src);
-            if (existing) {
-                resolve();
-                return;
-            }
+    const crxScriptLoadPromises = new Map();
 
+    function loadExtensionScript(fileName) {
+        const src = new URL(fileName, EXTENSION_BASE_URL).href;
+        const cached = crxScriptLoadPromises.get(src);
+        if (cached) {
+            return cached;
+        }
+
+        const existing = [...document.scripts].find(script => script.dataset.crxScript === src || script.src === src);
+        if (existing) {
+            const resolved = Promise.resolve();
+            crxScriptLoadPromises.set(src, resolved);
+            return resolved;
+        }
+
+        const promise = new Promise((resolve, reject) => {
             const script = document.createElement('script');
             script.src = src;
             script.dataset.crxScript = src;
             script.onload = () => resolve();
-            script.onerror = () => reject(new Error(`Failed to load ${fileName}`));
+            script.onerror = () => {
+                crxScriptLoadPromises.delete(src);
+                reject(new Error(`Failed to load ${fileName}`));
+            };
             document.head.appendChild(script);
         });
+        crxScriptLoadPromises.set(src, promise);
+        return promise;
     }
 
     function loadExtensionStyle(fileName) {
@@ -370,25 +417,45 @@ globalThis.CommunityReactionsExtension = (() => {
             .sort((a, b) => String(b).localeCompare(String(a)));
     }
 
-    function createAscendingDateSeriesAfter(count, startMs = null) {
+    function createAscendingDateSeriesAfter(count, startMs = null, maxSpanMs = 3 * 60 * 60 * 1000) {
         if (!count) {
             return [];
         }
 
-        const baseMs = Number.isFinite(startMs) ? startMs : Date.now() - (3 * 60 * 60 * 1000);
+        const baseMs = Number.isFinite(startMs) ? startMs : Date.now() - maxSpanMs;
         const now = Date.now();
-        const minMs = Math.min(baseMs + 1000, now);
-        if (minMs >= now) {
-            return Array.from({ length: count }, (_, index) => new Date(baseMs + 1000 + index).toISOString());
+        const upperMs = Math.min(now, baseMs + maxSpanMs);
+        const minMs = Math.min(baseMs + 1000, upperMs);
+        if (minMs >= upperMs) {
+            return Array.from({ length: count }, (_, index) => new Date(minMs + index).toISOString());
         }
 
-        return Array.from({ length: count }, () => createRandomRecentDateIso(3, minMs))
+        return Array.from({ length: count }, () => new Date(minMs + Math.random() * (upperMs - minMs)).toISOString())
             .sort((a, b) => String(a).localeCompare(String(b)));
     }
 
     function getDateOrNull(value) {
         const date = new Date(value || '');
         return Number.isNaN(date.getTime()) ? null : date;
+    }
+
+    function computeLatestContentTimestamp(posts) {
+        const times = (Array.isArray(posts) ? posts : [])
+            .flatMap(post => [post?.created_at, ...(Array.isArray(post?.replies) ? post.replies.map(reply => reply?.created_at) : [])])
+            .map(value => Date.parse(value))
+            .filter(Number.isFinite);
+        return times.length ? new Date(Math.max(...times)).toISOString() : null;
+    }
+
+    function bumpResultNow(result, candidateIso) {
+        const candidateMs = Date.parse(candidateIso);
+        if (!Number.isFinite(candidateMs)) {
+            return;
+        }
+        const currentMs = Date.parse(result.now);
+        if (!Number.isFinite(currentMs) || candidateMs > currentMs) {
+            result.now = new Date(candidateMs).toISOString();
+        }
     }
 
     function createQuoteDateNearPostIso(postCreatedMs, value = null) {
@@ -472,6 +539,98 @@ globalThis.CommunityReactionsExtension = (() => {
 
     function getProfileName(profile) {
         return profile?.name || profile?.profileName || profile?.profile_name || profile?.displayName || getProfileId(profile);
+    }
+
+    function normalizeRequestProfileSource(value, context = getContextSafe()) {
+        const source = String(value || '').trim();
+        if (!source) {
+            return '';
+        }
+        if (source === 'main') {
+            return 'main';
+        }
+        if (!source.startsWith('profile:')) {
+            return '';
+        }
+
+        const profileId = source.slice('profile:'.length);
+        if (!profileId) {
+            return '';
+        }
+
+        return getProfiles(context).some(profile => getProfileId(profile) === profileId) ? source : '';
+    }
+
+    function getStoredRequestProfileSource(context = getContextSafe()) {
+        try {
+            return normalizeRequestProfileSource(localStorage.getItem(REQUEST_PROFILE_STORAGE_KEY), context);
+        } catch (error) {
+            console.warn('[Community Reactions] Failed to read request profile preference.', error);
+            return '';
+        }
+    }
+
+    function setStoredRequestProfileSource(value, context = getContextSafe()) {
+        const normalized = normalizeRequestProfileSource(value, context);
+        try {
+            if (normalized) {
+                localStorage.setItem(REQUEST_PROFILE_STORAGE_KEY, normalized);
+            } else {
+                localStorage.removeItem(REQUEST_PROFILE_STORAGE_KEY);
+            }
+        } catch (error) {
+            console.warn('[Community Reactions] Failed to save request profile preference.', error);
+        }
+        return normalized;
+    }
+
+    function getEffectiveRequestProfileSource(context, fallbackSource) {
+        return getStoredRequestProfileSource(context) || normalizeRequestProfileSource(fallbackSource, context) || 'main';
+    }
+
+    function getStoredUiMode() {
+        try {
+            return localStorage.getItem(UI_MODE_STORAGE_KEY) === 'basic' ? 'basic' : 'phone';
+        } catch (error) {
+            console.warn('[Community Reactions] Failed to read UI mode preference.', error);
+            return 'phone';
+        }
+    }
+
+    function setStoredUiMode(value) {
+        const normalized = value === 'basic' ? 'basic' : 'phone';
+        try {
+            localStorage.setItem(UI_MODE_STORAGE_KEY, normalized);
+        } catch (error) {
+            console.warn('[Community Reactions] Failed to save UI mode preference.', error);
+        }
+        return normalized;
+    }
+
+    function getStoredPhoneFullscreen() {
+        try {
+            return localStorage.getItem(PHONE_FULLSCREEN_STORAGE_KEY) === 'true';
+        } catch (error) {
+            console.warn('[Community Reactions] Failed to read phone fullscreen preference.', error);
+            return false;
+        }
+    }
+
+    function setStoredPhoneFullscreen(value) {
+        const normalized = Boolean(value);
+        try {
+            localStorage.setItem(PHONE_FULLSCREEN_STORAGE_KEY, normalized ? 'true' : 'false');
+        } catch (error) {
+            console.warn('[Community Reactions] Failed to save phone fullscreen preference.', error);
+        }
+        return normalized;
+    }
+
+    async function setWidgetEnabledForChat(chatPk, enabled) {
+        const index = await loadIndex(chatPk);
+        index.widget_enabled = Boolean(enabled);
+        await saveIndex(index);
+        return index.widget_enabled;
     }
 
     function clampInteger(value, min, max, fallback) {
@@ -665,7 +824,7 @@ globalThis.CommunityReactionsExtension = (() => {
                 ? normalizeCustomCountry(input.custom_site_country)
                 : '',
             output_language: input.output_language,
-            api_source: input.apiSource === 'main' ? 'main' : input.apiSource,
+            api_source: input.generationApiSource || (input.apiSource === 'main' ? 'main' : input.apiSource),
             max_tokens: input.max_tokens,
             post_count: input.post_count,
             include_hidden_messages: Boolean(input.include_hidden_messages),
@@ -796,6 +955,36 @@ globalThis.CommunityReactionsExtension = (() => {
         };
         await saveIndex(index);
         return normalizedOptions;
+    }
+
+    function normalizeAutoGenerationSettings(value) {
+        const raw = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+        return {
+            enabled: coerceBoolean(raw.enabled),
+            interval: clampInteger(raw.interval, 1, 500, DEFAULT_AUTO_GENERATION_INTERVAL),
+            include_hidden_override: coerceBoolean(raw.include_hidden_override),
+            enabled_categories: Array.isArray(raw.enabled_categories)
+                ? raw.enabled_categories.filter(id => typeof id === 'string' && id)
+                : [],
+            last_triggered_length: clampInteger(raw.last_triggered_length, 0, 100000000, 0),
+            last_triggered_ai_count: clampInteger(raw.last_triggered_ai_count, 0, 100000000, 0),
+            last_triggered_batch_id: typeof raw.last_triggered_batch_id === 'string' ? raw.last_triggered_batch_id : '',
+        };
+    }
+
+    function countNewAiMessagesSince(context, fromIndex) {
+        return (context?.chat || []).slice(Math.max(0, fromIndex)).filter(message => !message?.is_user && !message?.is_system).length;
+    }
+
+    async function updateAutoGenerationSettings(chatPk, patch) {
+        const index = await loadIndex(chatPk);
+        const merged = normalizeAutoGenerationSettings({
+            ...normalizeAutoGenerationSettings(index.auto_generation),
+            ...patch,
+        });
+        index.auto_generation = merged;
+        await saveIndex(index);
+        return merged;
     }
 
     async function addReaderCommunity(chatPk, communityInput) {
@@ -1057,11 +1246,297 @@ globalThis.CommunityReactionsExtension = (() => {
         state.postEditorModal?.remove();
         state.postEditorModal = null;
     }
+
+    function closeBasicModal() {
+        hideActiveHelpTooltip();
+        state.basicModal?.remove();
+        state.basicModal = null;
+    }
+
+    async function openBasicComposer(mode = '') {
+        await initializeStorage();
+        await initializeTemplates();
+        await initializePrompts();
+        await initializePhone();
+
+        const context = getContextSafe();
+        if (!context?.chat?.length) {
+            toastr.warning('대화 내역이 없습니다.');
+            return;
+        }
+
+        const chatPk = ensureChatPk(context);
+        const index = await loadIndex(chatPk);
+        closeBasicModal();
+        const modal = createModal(templates.buildBasicComposerHtml(context, index), 'crx-composer-modal');
+        state.basicModal = modal;
+        const root = modal.querySelector('.crx-popup');
+        if (!root) {
+            return;
+        }
+
+        modal.querySelector('.crx-modal-backdrop')?.addEventListener('click', () => closeBasicModal());
+        setComposerIndex(root, index);
+        bindComposerControls(root, context, chatPk, null);
+        if (mode) {
+            const modeSelect = root.querySelector('#crx-reaction-mode');
+            if (modeSelect) {
+                modeSelect.value = mode;
+                modeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+                syncComposerControls(root);
+            }
+        }
+    }
+
+    async function openBasicResultView(result) {
+        await initializeTemplates();
+        await initializePhone();
+        closeBasicModal();
+        const html = renderCollectionFeedItemHtml(result) || '<div class="crx-phone-empty">생성된 내용이 없습니다.</div>';
+        const modal = createModal(
+            '<div class="crx-popup">'
+            + '<div class="crx-phone-collection">'
+            + '<div class="crx-header">'
+            + '<button id="crx-back-phone-home" class="crx-icon-button crx-back-home-button" type="button" aria-label="닫기"><i class="fa-solid fa-chevron-left"></i></button>'
+            + '<div class="crx-title">생성 결과</div>'
+            + '</div>'
+            + '<div class="crx-post-list">' + html + '</div>'
+            + '</div>'
+            + '</div>',
+            'crx-basic-result-modal',
+        );
+        state.basicModal = modal;
+        modal.querySelector('.crx-modal-backdrop')?.addEventListener('click', () => closeBasicModal());
+        modal.querySelector('#crx-back-phone-home')?.addEventListener('click', event => {
+            event.preventDefault();
+            closeBasicModal();
+        });
+    }
+
+    async function openBasicCollectionView(onBack = closeBasicModal) {
+        await initializeStorage();
+        await initializeTemplates();
+        await initializePrompts();
+        await initializePhone();
+        const pairs = await loadLatestCollectionPairs();
+        closeBasicModal();
+        const modal = createModal('<div class="crx-popup">' + buildCollectionViewHtml(pairs, onBack === closeBasicModal ? '닫기' : '뒤로', { basic: true }) + '</div>', 'crx-collection-modal');
+        state.basicModal = modal;
+        modal.querySelector('.crx-modal-backdrop')?.addEventListener('click', () => onBack());
+        modal.querySelector('#crx-back-phone-home')?.addEventListener('click', event => {
+            event.preventDefault();
+            onBack();
+        });
+    }
+
+    async function openBasicSettings(onBack = closeBasicModal) {
+        await initializeStorage();
+        await initializeTemplates();
+        const context = getContextSafe();
+        const chatPk = ensureChatPk(context);
+        const index = await loadIndex(chatPk);
+        closeBasicModal();
+        const modal = createModal('<div class="crx-popup">' + buildPhoneSettingsHtml(context, index, { basic: true }) + '</div>', 'crx-settings-modal');
+        state.basicModal = modal;
+        modal.querySelector('.crx-modal-backdrop')?.addEventListener('click', () => onBack());
+        const root = modal.querySelector('.crx-phone-settings');
+        bindPhoneSettingsControls(root, modal, context, chatPk, onBack);
+    }
+
+    async function openBasicLibrary() {
+        const context = getContextSafe();
+        const chatPk = ensureChatPk(context);
+        const index = await loadIndex(chatPk);
+        if (!index.items.length) {
+            toastr.info('저장된 커뮤니티 반응이 없습니다.');
+            return;
+        }
+
+        const first = await readJson(index.items[0].path);
+        await openBasicViewer(first, index, getItemViewKey(index.items[0]));
+    }
+
+    async function openBasicViewer(result, index = null, viewKey = null) {
+        await initializeTemplates();
+        closeViewer();
+        const context = getContextSafe();
+        const chatPk = result.chat_pk || index?.chat_pk || ensureChatPk(context);
+        const actualIndex = index || await loadIndex(chatPk);
+        state.activeResult = result;
+        state.activeIndex = actualIndex;
+        state.activeViewKey = viewKey || getResultViewKey(result) || getItemViewKey(actualIndex.items[0]) || '';
+        resetCommunityState(actualIndex, state.activeViewKey, result.id);
+        state.activeCommunity = state.communityItems[0]?.site || result.generation?.site || '';
+        state.renderedCount = 0;
+        state.deleteMode = false;
+        state.boardDetailPostKey = null;
+        state.boardListScrollTop = 0;
+        state.boardListRenderedCount = 0;
+
+        const modal = createModal(templates.buildBasicViewerHtml(result, actualIndex), 'crx-viewer-modal');
+        state.viewerModal = modal;
+        bindBasicViewer(modal, actualIndex);
+        await renderMorePosts();
+    }
+
+    function bindBasicViewer(modal, index) {
+        modal.querySelector('#crx-basic-viewer-back')?.addEventListener('click', () => {
+            if (state.boardDetailPostKey) {
+                state.boardDetailPostKey = null;
+                renderBoardList(true);
+                return;
+            }
+            closeViewer();
+        });
+        modal.querySelector('.crx-modal-backdrop')?.addEventListener('click', () => closeViewer());
+        modal.querySelector('#crx-post-list')?.addEventListener('scroll', () => void maybeLoadMoreOnScroll());
+        modal.querySelector('.crx-write')?.addEventListener('click', () => openPostWriteModal());
+        modal.querySelector('#crx-header-more')?.addEventListener('click', event => openHeaderMoreMenu(event.currentTarget));
+        modal.querySelector('#crx-community-select')?.addEventListener('change', async function () {
+            const firstItem = getAppItems(index, state.activeAppKey).find(x => getItemViewKey(x) === this.value);
+            if (!firstItem) {
+                return;
+            }
+            const result = await readJson(firstItem.path);
+            await openBasicViewer(result, index, this.value);
+        });
+        modal.querySelector('#crx-delete-selected-posts')?.addEventListener('click', () => void deleteSelectedPosts());
+        modal.querySelector('#crx-delete-category')?.addEventListener('click', () => void deleteCurrentCategoryFiles(index));
+        modal.querySelector('#crx-post-list')?.addEventListener('click', event => {
+            const boardEdit = event.target.closest?.('#crx-webnovel-edit');
+            if (boardEdit) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (!state.deleteMode) {
+                    const postElement = boardEdit.closest('.crx-post');
+                    void openPostEditor(postElement?.dataset?.postKey || '', 'post');
+                }
+                return;
+            }
+            const twitterMore = event.target.closest?.('.crx-twitter-more');
+            if (twitterMore) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (!state.deleteMode) {
+                    const postElement = twitterMore.closest('.crx-twitter-post');
+                    const postKey = twitterMore.dataset.postKey || postElement?.dataset?.postKey || '';
+                    void openPostEditor(postKey, twitterMore.dataset.crxEditTarget || 'post', twitterMore.dataset.replyId || '');
+                }
+                return;
+            }
+            const toggle = event.target.closest?.('.crx-translation-toggle');
+            if (toggle) {
+                const post = toggle.closest('.crx-post');
+                const showingOriginal = post.classList.toggle('is-original');
+                toggle.textContent = showingOriginal ? '번역 보기' : '원본 보기';
+                return;
+            }
+
+            const commentToggle = event.target.closest?.('.crx-webnovel-comment-toggle');
+            if (commentToggle) {
+                const replies = commentToggle.closest('.crx-webnovel-review')?.querySelector(`#${cssEscape(commentToggle.getAttribute('aria-controls'))}`);
+                const isOpen = commentToggle.getAttribute('aria-expanded') === 'true';
+                commentToggle.setAttribute('aria-expanded', String(!isOpen));
+                commentToggle.classList.toggle('is-open', !isOpen);
+                if (replies) {
+                    replies.hidden = isOpen;
+                }
+                return;
+            }
+
+            const commentWrite = event.target.closest?.('.crx-comment-write');
+            if (commentWrite) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (!state.deleteMode) {
+                    openCommentWriteModal(commentWrite.dataset.postKey || '');
+                }
+                return;
+            }
+
+            const replyMenu = event.target.closest?.('.crx-daum-reply-menu');
+            if (replyMenu) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (!state.deleteMode) {
+                    const replyElement = replyMenu.closest('.crx-daum-reply');
+                    openReplyActionMenu(replyMenu, replyElement?.dataset?.postKey || '', replyElement?.dataset?.replyId || '');
+                }
+                return;
+            }
+
+            const everytimeCommentSubmit = event.target.closest?.('.crx-everytime-comment-submit');
+            if (everytimeCommentSubmit) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (!state.deleteMode) {
+                    const wrap = everytimeCommentSubmit.closest('.crx-everytime-comment-input');
+                    const field = wrap?.querySelector('.crx-everytime-comment-field');
+                    const content = field?.value || '';
+                    if (field) {
+                        field.value = '';
+                    }
+                    void submitUserComment(wrap?.dataset?.postKey || '', content, '');
+                }
+                return;
+            }
+
+            const everytimeReplyComment = event.target.closest?.('.crx-everytime-reply-comment');
+            if (everytimeReplyComment) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (!state.deleteMode) {
+                    const replyElement = everytimeReplyComment.closest('.crx-everytime-reply');
+                    if (replyElement) {
+                        toggleEverytimeInlineCompose(replyElement, replyElement.dataset.postKey || '', replyElement.dataset.replyId || '');
+                    }
+                }
+                return;
+            }
+
+            const everytimeReplyMore = event.target.closest?.('.crx-everytime-reply-more');
+            if (everytimeReplyMore) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (!state.deleteMode) {
+                    const replyElement = everytimeReplyMore.closest('.crx-everytime-reply');
+                    void openPostEditor(replyElement?.dataset?.postKey || '', 'reply', replyElement?.dataset?.replyId || '');
+                }
+                return;
+            }
+
+            const listItem = event.target.closest?.('.crx-daum-list-item');
+            if (listItem && !event.target.closest('.crx-post-check') && !state.deleteMode) {
+                const list = state.viewerModal.querySelector('#crx-post-list');
+                state.boardListScrollTop = list?.scrollTop || 0;
+                state.boardListRenderedCount = state.renderedCount;
+                state.boardDetailPostKey = listItem.dataset.postKey;
+                renderBoardDetail();
+            }
+        });
+        modal.querySelector('#crx-post-list')?.addEventListener('keydown', event => {
+            if (!['Enter', ' '].includes(event.key) || state.deleteMode) {
+                return;
+            }
+            const listItem = event.target.closest?.('.crx-daum-list-item');
+            if (!listItem) {
+                return;
+            }
+            event.preventDefault();
+            const list = state.viewerModal.querySelector('#crx-post-list');
+            state.boardListScrollTop = list?.scrollTop || 0;
+            state.boardListRenderedCount = state.renderedCount;
+            state.boardDetailPostKey = listItem.dataset.postKey;
+            renderBoardDetail();
+        });
+    }
+
     function closeViewer(options = {}) {
         hideActiveHelpTooltip();
         closePostEditor();
         closePhoneWallpaperSettings();
         const modal = state.viewerModal;
+        setPhoneWallpaperPreviewUrl(modal?.querySelector('.crx-phone-settings'), '');
         const shouldAnimatePhone = Boolean(options.animatePhone && modal?.classList?.contains('crx-phone-viewer-modal'));
         state.viewerModal = null;
         state.activeResult = null;
@@ -1070,7 +1545,7 @@ globalThis.CommunityReactionsExtension = (() => {
         state.activeAppKey = '';
         state.activeCommunity = '';
         state.activeViewKey = '';
-        state.phoneNotificationBadge = null;
+        state.phoneNotificationBadges = [];
         state.communityItems = [];
         state.communityItemCursor = 0;
         state.communityResults = new Map();
@@ -1160,6 +1635,119 @@ globalThis.CommunityReactionsExtension = (() => {
         ].join('');
     }
 
+    function buildAutoGenerationCategoryOptions(index, settings) {
+        return getAutoGenerationCategoryDefinitions(index)
+            .map(category => '<option value="' + escapeHtml(category.categoryKey) + '"'
+                + (settings.enabled_categories.includes(category.categoryKey) ? ' selected' : '')
+                + '>' + escapeHtml(category.label) + '</option>')
+            .join('');
+    }
+
+    function buildAutoGenerationSettingsHtml(index) {
+        const settings = normalizeAutoGenerationSettings(index?.auto_generation);
+        const categoryOptions = buildAutoGenerationCategoryOptions(index, settings);
+
+        return [
+            '<div class="crx-section crx-phone-settings-section">',
+            '<div class="crx-phone-settings-heading">자동 생성</div>',
+            '<label class="crx-switch-row">',
+            '<span class="crx-switch-copy">',
+            '<span class="crx-switch-title">반응 자동 생성하기</span>',
+            '<span class="crx-label">채팅 중 자동으로 반응이 생성됩니다.</span>',
+            '</span>',
+            '<input id="crx-auto-gen-enabled" type="checkbox"' + (settings.enabled ? ' checked' : '') + '>',
+            '<span class="crx-switch-control" aria-hidden="true"></span>',
+            '</label>',
+            '<label class="crx-switch-row">',
+            '<span class="crx-switch-copy">',
+            '<span class="crx-switch-title">위젯 사용</span>',
+            '<span class="crx-label">가장 최근에 자동 생성된 게시글만 바로 모아볼 수 있는 팝업 버튼을 채팅창에 표시합니다.</span>',
+            '</span>',
+            '<input id="crx-widget-enabled" type="checkbox"' + (index?.widget_enabled ? ' checked' : '') + '>',
+            '<span class="crx-switch-control" aria-hidden="true"></span>',
+            '</label>',
+            '<label class="crx-field-wrap">',
+            '<span class="crx-label">생성할 카테고리 선택</span>',
+            categoryOptions
+                ? '<select id="crx-auto-gen-categories" class="crx-field" multiple>' + categoryOptions + '</select>'
+                : '<div class="crx-label">등록된 카테고리가 없습니다.</div>',
+            '</label>',
+            '<label class="crx-field-wrap">',
+            '<span class="crx-label">몇 턴마다 생성할까요?</span>',
+            '<input id="crx-auto-gen-interval" class="crx-field" type="number" min="1" max="500" value="' + escapeHtml(String(settings.interval)) + '">',
+            '</label>',
+            '<label class="crx-check-row">',
+            '<input id="crx-auto-gen-include-hidden" type="checkbox"' + (settings.include_hidden_override ? ' checked' : '') + '>',
+            '<span class="crx-check-text">숨김 처리된 메시지도 포함</span>',
+            '</label>',
+            '</div>',
+        ].join('');
+    }
+
+    function buildPhoneSettingsHtml(context = getContextSafe(), index = null, { basic = false } = {}) {
+        return [
+            '<div class="crx-phone-settings">',
+            basic
+                ? '<div class="crx-header">'
+                    + '<div class="crx-title">' + escapeHtml(PHONE_WALLPAPER_TEXT.title) + '</div>'
+                    + '<div class="crx-header-actions">'
+                    + '<button id="crx-back-phone-home" class="crx-icon-button" type="button" aria-label="닫기"><i class="fa-solid fa-xmark"></i></button>'
+                    + '</div>'
+                    + '</div>'
+                : '<div class="crx-header">'
+                    + '<button id="crx-back-phone-home" class="crx-icon-button crx-back-home-button" type="button" aria-label="휴대폰 홈으로"><i class="fa-solid fa-chevron-left"></i></button>'
+                    + '<div>'
+                    + '<div class="crx-eyebrow">iPhone</div>'
+                    + '<div class="crx-title">' + escapeHtml(PHONE_WALLPAPER_TEXT.title) + '</div>'
+                    + '</div>'
+                    + '</div>',
+            '<div class="crx-sheet">',
+            '<div class="crx-section crx-phone-settings-section">',
+            '<div class="crx-phone-settings-heading">' + escapeHtml(PHONE_WALLPAPER_TEXT.connectionProfile) + '</div>',
+            '<label class="crx-field-wrap">',
+            '<span class="crx-label">' + escapeHtml(PHONE_WALLPAPER_TEXT.connectionProfileHint) + '</span>',
+            '<select id="crx-request-profile" class="crx-field">' + buildRequestProfileOptions(context) + '</select>',
+            '</label>',
+            '</div>',
+            '<div class="crx-section crx-phone-settings-section">',
+            '<div class="crx-phone-settings-heading">UI 모드</div>',
+            '<label class="crx-switch-row">',
+            '<span class="crx-switch-copy">',
+            '<span class="crx-switch-title">폰 모드 사용</span>',
+            '<span class="crx-label">디자인을 아이폰 화면 모드로 변경합니다.</span>',
+            '</span>',
+            '<input id="crx-ui-mode-phone" type="checkbox"' + (getStoredUiMode() === 'phone' ? ' checked' : '') + '>',
+            '<span class="crx-switch-control" aria-hidden="true"></span>',
+            '</label>',
+            '<label class="crx-switch-row" id="crx-phone-fullscreen-row"' + (getStoredUiMode() === 'phone' ? '' : ' style="display:none;"') + '>',
+            '<span class="crx-switch-copy">',
+            '<span class="crx-switch-title">전체화면 모드</span>',
+            '<span class="crx-label">폰 모드를 전체화면으로 변경합니다.</span>',
+            '</span>',
+            '<input id="crx-phone-fullscreen" type="checkbox"' + (getStoredPhoneFullscreen() ? ' checked' : '') + '>',
+            '<span class="crx-switch-control" aria-hidden="true"></span>',
+            '</label>',
+            '</div>',
+            buildAutoGenerationSettingsHtml(index),
+            '<div class="crx-section crx-phone-settings-section">',
+            '<div class="crx-phone-settings-heading">' + escapeHtml(PHONE_WALLPAPER_TEXT.wallpaperTitle) + '</div>',
+            '<label class="crx-field-wrap">',
+            '<span class="crx-label">' + escapeHtml(PHONE_WALLPAPER_TEXT.image) + '</span>',
+            '<input id="crx-phone-wallpaper-file" class="crx-field" type="file" accept="image/*">',
+            '</label>',
+            '<div class="crx-phone-wallpaper-preview-row">',
+            '<div class="crx-phone-wallpaper-preview" aria-hidden="true"></div>',
+            '</div>',
+            '<div class="crx-phone-settings-actions">',
+            '<button id="crx-reset-phone-wallpaper" class="crx-secondary-button" type="button">' + escapeHtml(PHONE_WALLPAPER_TEXT.defaultImage) + '</button>',
+            '<button id="crx-upload-phone-wallpaper" class="crx-primary-button" type="button">' + escapeHtml(PHONE_WALLPAPER_TEXT.upload) + '</button>',
+            '</div>',
+            '</div>',
+            '</div>',
+            '</div>',
+        ].join('');
+    }
+
     function openPhoneWallpaperSettings() {
         closePhoneWallpaperSettings();
         applyPhoneWallpaperPreference();
@@ -1170,15 +1758,121 @@ globalThis.CommunityReactionsExtension = (() => {
 
     function bindPhoneWallpaperSettingsModal(modal) {
         const root = modal.querySelector('.crx-phone-wallpaper-popup');
-        const fileInput = root?.querySelector('#crx-phone-wallpaper-file');
-        const uploadButton = root?.querySelector('#crx-upload-phone-wallpaper');
-        if (!root || !fileInput || !uploadButton) {
+        if (!root) {
             return;
         }
 
         const close = () => closePhoneWallpaperSettings();
         modal.querySelector('.crx-modal-backdrop')?.addEventListener('click', close);
         root.querySelector('#crx-close-phone-wallpaper')?.addEventListener('click', close);
+        bindPhoneWallpaperControls(root, modal, { closeOnSuccess: true });
+    }
+
+    function bindPhoneSettingsControls(root, modal, context = getContextSafe(), chatPk = ensureChatPk(context), onClose = () => showPhoneHome(modal)) {
+        if (!root) {
+            return;
+        }
+
+        root.querySelector('#crx-back-phone-home')?.addEventListener('click', event => {
+            event.preventDefault();
+            onClose();
+        });
+
+        const uiModeToggle = root.querySelector('#crx-ui-mode-phone');
+        const fullscreenRow = root.querySelector('#crx-phone-fullscreen-row');
+        if (uiModeToggle) {
+            uiModeToggle.addEventListener('change', () => {
+                setStoredUiMode(uiModeToggle.checked ? 'phone' : 'basic');
+                if (fullscreenRow) {
+                    fullscreenRow.style.display = uiModeToggle.checked ? '' : 'none';
+                }
+                updateWandMenuButtonLabel();
+                toastr.success('UI 모드 설정을 저장했습니다. 다음에 휴대폰/생성 화면을 열 때부터 적용됩니다.');
+            });
+        }
+
+        const fullscreenToggle = root.querySelector('#crx-phone-fullscreen');
+        if (fullscreenToggle) {
+            fullscreenToggle.addEventListener('change', () => {
+                setStoredPhoneFullscreen(fullscreenToggle.checked);
+                state.viewerModal?.classList.toggle('full-screen', fullscreenToggle.checked);
+            });
+        }
+
+        const widgetToggle = root.querySelector('#crx-widget-enabled');
+        if (widgetToggle) {
+            widgetToggle.addEventListener('change', async () => {
+                await setWidgetEnabledForChat(chatPk, widgetToggle.checked);
+                await refreshWidgetButtonVisibility();
+            });
+        }
+
+        const requestProfile = root.querySelector('#crx-request-profile');
+        if (requestProfile) {
+            setSelectValue(requestProfile, getStoredRequestProfileSource(context), '');
+            requestProfile.addEventListener('change', () => {
+                const selected = setStoredRequestProfileSource(requestProfile.value, context);
+                setSelectValue(requestProfile, selected, '');
+                toastr.success(PHONE_WALLPAPER_TEXT.profileSaved);
+            });
+        }
+
+        bindAutoGenerationSettingsControls(root, chatPk);
+        bindPhoneWallpaperControls(root, root, { closeOnSuccess: false });
+    }
+
+    function bindAutoGenerationSettingsControls(root, chatPk) {
+        const persistAutoGenerationPatch = async patch => {
+            try {
+                await updateAutoGenerationSettings(chatPk, patch);
+            } catch (error) {
+                toastr.error(error?.message || '자동 생성 설정 저장에 실패했습니다.');
+            }
+        };
+
+        const enabledToggle = root.querySelector('#crx-auto-gen-enabled');
+        enabledToggle?.addEventListener('change', () => {
+            void persistAutoGenerationPatch({ enabled: enabledToggle.checked });
+        });
+
+        const intervalInput = root.querySelector('#crx-auto-gen-interval');
+        intervalInput?.addEventListener('change', () => {
+            const value = clampInteger(intervalInput.value, 1, 500, DEFAULT_AUTO_GENERATION_INTERVAL);
+            intervalInput.value = value;
+            void persistAutoGenerationPatch({ interval: value });
+        });
+
+        const includeHiddenToggle = root.querySelector('#crx-auto-gen-include-hidden');
+        includeHiddenToggle?.addEventListener('change', () => {
+            void persistAutoGenerationPatch({ include_hidden_override: includeHiddenToggle.checked });
+        });
+
+        const categorySelect = root.querySelector('#crx-auto-gen-categories');
+        const jq = globalThis.jQuery;
+        if (categorySelect && jq) {
+            const $categorySelect = jq(categorySelect);
+            $categorySelect.select2({
+                width: '100%',
+                placeholder: '자동 생성할 카테고리를 선택하세요',
+                allowClear: true,
+                closeOnSelect: false,
+                dropdownParent: jq(root.closest('.crx-modal') || root),
+            });
+            $categorySelect.on('change', () => {
+                void persistAutoGenerationPatch({ enabled_categories: $categorySelect.val() || [] });
+            });
+        }
+    }
+
+    function bindPhoneWallpaperControls(root, previewRoot, options = {}) {
+        const fileInput = root?.querySelector('#crx-phone-wallpaper-file');
+        const uploadButton = root?.querySelector('#crx-upload-phone-wallpaper');
+        if (!root || !fileInput || !uploadButton) {
+            return;
+        }
+
+        root._crxCloseWallpaperOnSuccess = options.closeOnSuccess ? () => closePhoneWallpaperSettings() : null;
+        root._crxWallpaperPreviewRoot = previewRoot;
         root.querySelector('#crx-reset-phone-wallpaper')?.addEventListener('click', () => void resetPhoneWallpaperToDefault(root));
         uploadButton.addEventListener('click', () => {
             const file = fileInput.files?.[0] || null;
@@ -1201,14 +1895,14 @@ globalThis.CommunityReactionsExtension = (() => {
             const file = fileInput.files?.[0] || null;
             if (file && !file.type.startsWith('image/')) {
                 fileInput.value = '';
-                setPhoneWallpaperPreviewUrl(modal, '');
+                setPhoneWallpaperPreviewUrl(previewRoot, '');
                 root._crxUploadAfterPick = false;
                 uploadButton.disabled = false;
                 toastr.warning(PHONE_WALLPAPER_TEXT.imageOnly);
                 return;
             }
 
-            setPhoneWallpaperPreviewUrl(modal, file ? URL.createObjectURL(file) : '');
+            setPhoneWallpaperPreviewUrl(previewRoot, file ? URL.createObjectURL(file) : '');
             uploadButton.disabled = false;
             if (file && root._crxUploadAfterPick) {
                 root._crxUploadAfterPick = false;
@@ -1218,6 +1912,9 @@ globalThis.CommunityReactionsExtension = (() => {
     }
 
     function setPhoneWallpaperPreviewUrl(modal, url) {
+        if (!modal) {
+            return;
+        }
         if (modal._crxWallpaperPreviewUrl) {
             URL.revokeObjectURL(modal._crxWallpaperPreviewUrl);
         }
@@ -1257,7 +1954,15 @@ globalThis.CommunityReactionsExtension = (() => {
             const updatedAt = Date.now();
             setStoredPhoneWallpaper(updatedAt);
             applyPhoneWallpaperPreference();
-            closePhoneWallpaperSettings();
+            if (typeof root._crxCloseWallpaperOnSuccess === 'function') {
+                root._crxCloseWallpaperOnSuccess();
+            } else {
+                const fileInput = root.querySelector('#crx-phone-wallpaper-file');
+                if (fileInput) {
+                    fileInput.value = '';
+                }
+                setPhoneWallpaperPreviewUrl(root._crxWallpaperPreviewRoot || root, '');
+            }
             toastr.success(PHONE_WALLPAPER_TEXT.changed);
         } catch (error) {
             toastr.error(error?.message || PHONE_WALLPAPER_TEXT.uploadFailed);
@@ -1275,7 +1980,15 @@ globalThis.CommunityReactionsExtension = (() => {
             await deleteUploadedPhoneWallpaper();
             clearStoredPhoneWallpaper();
             applyPhoneWallpaperPreference();
-            closePhoneWallpaperSettings();
+            if (typeof root._crxCloseWallpaperOnSuccess === 'function') {
+                root._crxCloseWallpaperOnSuccess();
+            } else {
+                const fileInput = root.querySelector('#crx-phone-wallpaper-file');
+                if (fileInput) {
+                    fileInput.value = '';
+                }
+                setPhoneWallpaperPreviewUrl(root._crxWallpaperPreviewRoot || root, '');
+            }
             toastr.success(PHONE_WALLPAPER_TEXT.reset);
         } catch (error) {
             toastr.error(error?.message || PHONE_WALLPAPER_TEXT.resetFailed);
@@ -1389,9 +2102,23 @@ globalThis.CommunityReactionsExtension = (() => {
         return 0;
     }
 
+    function getNotificationBadgeAppId(result) {
+        if (result?.generation?.reaction_mode === 'phone') {
+            return getPhoneAppOrDefault(result?.generation?.phone_app_id || result?.generation?.site);
+        }
+        return getCommunityPhoneAppId(result?.generation?.site);
+    }
+
+    function getNotificationBadgeContentCount(result) {
+        if (result?.generation?.reaction_mode === 'phone') {
+            return getPhoneGeneratedContentCount(result);
+        }
+        return Array.isArray(result?.posts) ? result.posts.length : 0;
+    }
+
     function createPhoneNotificationBadge(result) {
-        const count = getPhoneGeneratedContentCount(result);
-        const appId = getPhoneAppOrDefault(result?.generation?.phone_app_id || result?.generation?.site);
+        const count = getNotificationBadgeContentCount(result);
+        const appId = getNotificationBadgeAppId(result);
         if (!appId || count <= 0) {
             return null;
         }
@@ -1400,6 +2127,30 @@ globalThis.CommunityReactionsExtension = (() => {
             count,
             bankTheme: appId === 'paymentHistory' ? String(result?.phone?.payment?.bank_theme || '') : '',
         };
+    }
+
+    function recordPendingAutoGenerationResult(result) {
+        const badge = createPhoneNotificationBadge(result);
+        if (!badge) {
+            return;
+        }
+        state.pendingAutoGenerationResults.push({ result, badge });
+    }
+
+    function deriveBadgesFromPendingResults(entries) {
+        const map = new Map();
+        for (const { badge } of entries) {
+            const existing = map.get(badge.appId);
+            if (existing) {
+                existing.count += badge.count;
+                if (badge.bankTheme) {
+                    existing.bankTheme = badge.bankTheme;
+                }
+            } else {
+                map.set(badge.appId, { ...badge });
+            }
+        }
+        return Array.from(map.values());
     }
 
     function openPhoneGenerateComposerFromViewer() {
@@ -1468,6 +2219,179 @@ globalThis.CommunityReactionsExtension = (() => {
         }
     }
 
+    async function renderPhoneSettingsApp(modal, context = getContextSafe()) {
+        const section = modal?.querySelector('.crx-phone-settings-app');
+        if (!section) {
+            return;
+        }
+
+        hideActiveHelpTooltip();
+        applyPhoneWallpaperPreference();
+        const chatPk = ensureChatPk(context);
+        const index = await loadIndex(chatPk);
+        section.innerHTML = buildPhoneSettingsHtml(context, index);
+        const root = section.querySelector('.crx-phone-settings');
+        bindPhoneSettingsControls(root, modal, context, chatPk);
+        state.viewerMode = 'phoneSettings';
+        state.activeResult = null;
+        state.activeAppKey = '';
+        state.activeCommunity = 'setting';
+        state.activeViewKey = 'phone:setting';
+    }
+
+    function expandWebNovelReviewHtml(html) {
+        const wrapper = document.createElement('div');
+        wrapper.innerHTML = html;
+        wrapper.querySelectorAll('.crx-webnovel-replies[hidden]').forEach(el => {
+            el.hidden = false;
+        });
+        wrapper.querySelectorAll('.crx-webnovel-comment-toggle').forEach(el => {
+            el.setAttribute('aria-expanded', 'true');
+            el.classList.add('is-open');
+        });
+        return wrapper.innerHTML;
+    }
+
+    function stripCollectionHtmlSelectors(html, selectors) {
+        const wrapper = document.createElement('div');
+        wrapper.innerHTML = html;
+        wrapper.querySelectorAll(selectors.join(',')).forEach(el => el.remove());
+        return wrapper.innerHTML;
+    }
+
+    function renderCollectionFeedItemHtml(result) {
+        const mode = result?.generation?.reaction_mode;
+        const site = result?.generation?.site;
+        if (mode === 'phone') {
+            const appId = result?.generation?.phone_app_id || site;
+            if (appId === 'googleSearch') {
+                const searches = Array.isArray(result?.phone?.searches) ? result.phone.searches : [];
+                return searches
+                    .map(search => stripCollectionHtmlSelectors(phone.renderGoogleSearchResultsPage(search), ['.crx-phone-google-top']))
+                    .join('');
+            }
+            if (appId === 'paymentHistory') {
+                const banks = Array.isArray(result?.phone?.payment_banks) && result.phone.payment_banks.length
+                    ? result.phone.payment_banks
+                    : (result?.phone?.payment ? [result.phone.payment] : []);
+                const bankScreens = banks.map(bank => phone.renderPaymentBankScreen(bank)).join('');
+                if (!bankScreens) {
+                    return '';
+                }
+                return stripCollectionHtmlSelectors(
+                    '<div class="crx-phone-payment-app">' + bankScreens + '</div>',
+                    ['.crx-phone-payment-scroll > :not(.crx-phone-payment-card)'],
+                );
+            }
+            return '';
+        }
+
+        const posts = Array.isArray(result?.posts) ? result.posts : [];
+        return posts.map(post => {
+            if (site === 'twitter') {
+                return templates.renderTwitterPost(post, result);
+            }
+            if (site === 'daumCafe') {
+                return stripCollectionHtmlSelectors(templates.renderDaumPost(post, result), ['.crx-daum-appbar', '.crx-daum-return-row']);
+            }
+            if (site === 'everytime') {
+                return templates.renderEverytimePost(post, result);
+            }
+            if (site === 'webNovelReview') {
+                return expandWebNovelReviewHtml(templates.renderWebNovelReviewPost(post, result));
+            }
+            return '';
+        }).join('');
+    }
+
+    function getCollectionCategoryLabel(item) {
+        if (item.reaction_mode === 'phone') {
+            return item.phone_app_label || PHONE_APP_PRESETS[item.phone_app_id]?.label || item.phone_app_id || '';
+        }
+        if (item.reaction_mode === 'npc') {
+            return item.topic_title || '';
+        }
+        return item.reader_community_title || SITE_PRESETS[item.site]?.label || item.site || '';
+    }
+
+    function buildCollectionTitleHtml(label) {
+        return '<div class="crx-collection-title"><div class="crx-title">' + escapeHtml(label) + '</div></div>';
+    }
+
+    async function collectLatestResultsPerCategory(index, settings) {
+        const targetBatchId = settings.last_triggered_batch_id;
+        if (!targetBatchId) {
+            return [];
+        }
+        const items = Array.isArray(index?.items) ? index.items : [];
+        const latestBatchItems = items.filter(item => item.batch_id === targetBatchId);
+
+        const pairs = await Promise.all(latestBatchItems.map(async item => ({
+            item,
+            result: await readJson(item.path).catch(() => null),
+        })));
+        return pairs.filter(pair => pair.result);
+    }
+
+    function buildCollectionViewHtml(pairs, backAriaLabel = '휴대폰 홈으로', { basic = false, header: showHeader = true } = {}) {
+        const feedHtml = pairs.map(({ item, result }) => {
+            const body = renderCollectionFeedItemHtml(result);
+            return body ? buildCollectionTitleHtml(getCollectionCategoryLabel(item)) + body : '';
+        }).filter(Boolean).join('');
+        const header = !showHeader
+            ? ''
+            : basic
+                ? '<div class="crx-header">'
+                    + '<div class="crx-title">모아보기</div>'
+                    + '<div class="crx-header-actions">'
+                    + `<button id="crx-back-phone-home" class="crx-icon-button" type="button" aria-label="${escapeHtml(backAriaLabel)}"><i class="fa-solid fa-xmark"></i></button>`
+                    + '</div>'
+                    + '</div>'
+                : `<div class="crx-header">
+                <button id="crx-back-phone-home" class="crx-icon-button crx-back-home-button" type="button" aria-label="${escapeHtml(backAriaLabel)}"><i class="fa-solid fa-chevron-left"></i></button>
+                <div class="crx-title">모아보기</div>
+            </div>`;
+        return `
+        <div class="crx-phone-collection">
+            ${header}
+            <div class="crx-post-list">
+                ${feedHtml || '<div class="crx-phone-empty">아직 생성된 게시물이 없습니다.</div>'}
+            </div>
+        </div>
+    `;
+    }
+
+    async function loadLatestCollectionPairs() {
+        const context = getContextSafe();
+        const chatPk = ensureChatPk(context);
+        const index = await loadIndex(chatPk);
+        const settings = normalizeAutoGenerationSettings(index.auto_generation);
+        return collectLatestResultsPerCategory(index, settings);
+    }
+
+    async function renderPhoneCollectionApp(modal) {
+        const section = modal?.querySelector('.crx-phone-collection-app');
+        if (!section) {
+            return;
+        }
+
+        hideActiveHelpTooltip();
+        const pairs = await loadLatestCollectionPairs();
+        if (modal !== state.viewerModal || !modal.querySelector('.crx-phone-collection-app')) {
+            return;
+        }
+        section.innerHTML = buildCollectionViewHtml(pairs);
+        section.querySelector('#crx-back-phone-home')?.addEventListener('click', event => {
+            event.preventDefault();
+            showPhoneHome(modal);
+        });
+        state.viewerMode = 'phoneCollection';
+        state.activeResult = null;
+        state.activeAppKey = '';
+        state.activeCommunity = 'collectionView';
+        state.activeViewKey = 'phone:collectionView';
+    }
+
     function animatePhoneViewerClose(modal) {
         const popup = modal?.querySelector?.('.crx-popup.is-phone-mode');
         if (!modal || !popup) {
@@ -1507,6 +2431,13 @@ globalThis.CommunityReactionsExtension = (() => {
             options.push(`<option value="profile:${escapeHtml(id)}">${escapeHtml(getProfileName(profile))}</option>`);
         }
         return options.join('');
+    }
+
+    function buildRequestProfileOptions(context) {
+        return [
+            '<option value="">' + escapeHtml(PHONE_WALLPAPER_TEXT.profileDefault) + '</option>',
+            buildProfileOptions(context),
+        ].join('');
     }
 
     function cssEscape(value) {
@@ -1713,6 +2644,24 @@ globalThis.CommunityReactionsExtension = (() => {
             : `reader-site:${site}`;
     }
 
+    function getLastGeneratedRangeEnd(index, { mode, site, readerCommunityId = '', topicId = '' }) {
+        const items = Array.isArray(index?.items) ? index.items : [];
+        let lastEnd = 0;
+        for (const item of items) {
+            if ((item.reaction_mode || 'reader') !== mode || item.site !== site) {
+                continue;
+            }
+            if (mode === 'reader' && (item.reader_community_id || '') !== readerCommunityId) {
+                continue;
+            }
+            if (mode === 'npc' && (item.topic_id || '') !== topicId) {
+                continue;
+            }
+            lastEnd = Math.max(lastEnd, Number(item.range_end) || 0);
+        }
+        return lastEnd;
+    }
+
     function getSavedGenerationOptionsForSelection(root, { mode, site, selectedReaderCommunity = null, selectedTopic = null }) {
         if (mode === 'npc') {
             return normalizeGenerationOptions(selectedTopic?.generation_options, site, 'npc');
@@ -1749,7 +2698,13 @@ globalThis.CommunityReactionsExtension = (() => {
         if (reactionMode === 'reader') {
             setSelectValue(mediaType, normalized.media_type, 'novel');
         }
-        setSelectValue(apiSource, normalized.api_source, 'main');
+        const requestProfileSource = getStoredRequestProfileSource(getContextSafe());
+        setSelectValue(apiSource, requestProfileSource || normalized.api_source, 'main');
+        if (apiSource) {
+            apiSource.dataset.crxSavedValue = normalized.api_source || 'main';
+            apiSource.disabled = Boolean(requestProfileSource);
+            apiSource.title = requestProfileSource ? '설정 앱에서 고정한 연결 프로필을 사용합니다.' : '';
+        }
 
         if (maxTokens) {
             maxTokens.value = clampInteger(normalized.max_tokens, 1000, 64000, DEFAULT_MAX_TOKENS);
@@ -1822,7 +2777,6 @@ globalThis.CommunityReactionsExtension = (() => {
             topicId: hasSelectedTopic ? selectedTopicOption.value : '',
         });
 
-        root.classList.toggle('is-phone-mode', isPhone);
         root.querySelector('#crx-reader-community-section')?.classList.toggle('is-hidden', isNpc || isPhone);
         root.querySelector('#crx-phone-app-section')?.classList.toggle('is-hidden', !isPhone);
         root.querySelector('#crx-media-row')?.classList.toggle('is-hidden', isNpc || isPhone);
@@ -1930,6 +2884,27 @@ globalThis.CommunityReactionsExtension = (() => {
                 activeReactionMode,
             );
             root._crxGenerationOptionsSourceKey = optionsSourceKey;
+
+            const lastRangeEnd = getLastGeneratedRangeEnd(composerIndex, {
+                mode: activeReactionMode,
+                site,
+                readerCommunityId,
+                topicId: hasSelectedTopic ? selectedTopicOption.value : '',
+            });
+            if (lastRangeEnd > 0) {
+                const rangeContext = getContextSafe();
+                const maxMessages = Math.max(1, rangeContext?.chat?.length || 0);
+                const startInput = root.querySelector('#crx-range-start');
+                const endInput = root.querySelector('#crx-range-end');
+                const nextStart = Math.max(1, Math.min(maxMessages, lastRangeEnd + 1));
+                if (startInput) {
+                    startInput.value = nextStart;
+                }
+                if (endInput && Number(endInput.value || 0) < nextStart) {
+                    endInput.value = maxMessages;
+                }
+                syncMessagePreviews(root, rangeContext);
+            }
         }
         countValue.textContent = `${count.value}개`;
 
@@ -2070,7 +3045,8 @@ globalThis.CommunityReactionsExtension = (() => {
             is_american_country: countryContext.isAmerican,
             output_language: outputLanguage,
             media_type: reactionMode === 'npc' || isPhone ? '' : root.querySelector('#crx-media-type').value,
-            apiSource: root.querySelector('#crx-api-source').value,
+            apiSource: getEffectiveRequestProfileSource(context, root.querySelector('#crx-api-source')?.value || 'main'),
+            generationApiSource: root.querySelector('#crx-api-source')?.dataset.crxSavedValue || root.querySelector('#crx-api-source')?.value || 'main',
             max_tokens: getMaxTokensInput(root),
             post_count: Number(root.querySelector('#crx-post-count').value || sitePreset.defaultPosts),
             include_hidden_messages: root.querySelector('#crx-include-hidden')?.checked || false,
@@ -2415,62 +3391,46 @@ globalThis.CommunityReactionsExtension = (() => {
         return response?.content || response?.message || response?.choices?.[0]?.message?.content || '';
     }
 
-    async function generateReaction(input) {
-        const context = getContextSafe();
-        const chatPk = ensureChatPk(context);
-        const transcript = buildTranscript(context, input);
-        if (!transcript) {
-            throw new Error('선택한 범위에 생성할 대화 내용이 없습니다.');
-        }
-
-        const supplementalContext = await buildSupplementalContext(context, input, transcript);
-        const profileMemory = await collectNpcTwitterProfileMemory(chatPk, input);
-        const promptInput = profileMemory.length
-            ? { ...input, npc_twitter_profiles: profileMemory }
-            : input;
-        const prompt = input.reaction_mode === 'phone'
-            ? phone.buildPhoneGenerationPrompt(input, transcript, supplementalContext)
-            : prompts.buildGenerationPrompt(promptInput, transcript, supplementalContext);
-        let raw = '';
-        if (input.apiSource === 'main') {
+    async function requestGenerationRaw(context, apiSource, prompt, maxTokens) {
+        if (apiSource === 'main') {
             if (!context.generateRaw) {
                 throw new Error('generateRaw를 사용할 수 없습니다.');
             }
-            raw = await context.generateRaw({
+            return context.generateRaw({
                 systemPrompt: 'You are a JSON-only community reaction generator.',
                 prompt,
                 streaming: false,
-                responseLength: input.max_tokens || DEFAULT_MAX_TOKENS,
+                responseLength: maxTokens || DEFAULT_MAX_TOKENS,
             });
-        } else {
-            raw = await sendProfileRequest(context, input.apiSource.replace('profile:', ''), prompt, input.max_tokens || DEFAULT_MAX_TOKENS);
         }
 
-        let parsed;
+        return sendProfileRequest(context, apiSource.replace('profile:', ''), prompt, maxTokens || DEFAULT_MAX_TOKENS);
+    }
+
+    async function requestJsonRepair(context, apiSource, maxTokens, originalPrompt, raw, issue) {
+        const repairPrompt = `You previously received these instructions:\n\n${originalPrompt}\n\nYour last response failed validation: ${issue}\n\nYour last response was:\n${raw}\n\nFix it now. Return ONLY the corrected raw JSON that matches the required shape from the instructions above. Do not wrap it in markdown code fences. Do not add any explanation before or after the JSON.`;
+        return requestGenerationRaw(context, apiSource, repairPrompt, maxTokens);
+    }
+
+    async function parseGenerationJson(raw, { context, apiSource, maxTokens, originalPrompt }) {
         try {
-            parsed = JSON.parse(stripJsonCodeFence(raw));
+            return JSON.parse(stripJsonCodeFence(raw));
         } catch (error) {
-            const fileName = await saveFailedGeneration(chatPk, input, raw, error, 'json_parse');
-            const parseError = new SyntaxError(`생성된 데이터에 문제가 있습니다. 실패 응답 저장: ${fileName}`);
-            parseError.crxFailedFile = fileName;
-            throw parseError;
+            const repaired = await requestJsonRepair(context, apiSource, maxTokens, originalPrompt, raw, `JSON.parse failed with: ${error.message}`);
+            return JSON.parse(stripJsonCodeFence(repaired));
         }
+    }
 
+    function finalizeGenerationResult(chatPk, input, parsed) {
         const phonePayload = input.reaction_mode === 'phone'
             ? phone.normalizePhonePayload(parsed, input)
             : null;
         const posts = input.reaction_mode === 'phone' ? [] : normalizePosts(parsed.posts, input);
         if (input.reaction_mode === 'phone' && !phone.hasPhoneAppContent(phonePayload)) {
-            const schemaError = new Error('생성된 휴대폰 데이터가 없습니다.');
-            const fileName = await saveFailedGeneration(chatPk, input, raw, schemaError, 'schema_validation');
-            schemaError.crxFailedFile = fileName;
-            throw schemaError;
+            throw new Error('생성된 휴대폰 데이터가 없습니다.');
         }
         if (input.reaction_mode !== 'phone' && !posts.length) {
-            const schemaError = new Error('생성된 데이터에 게시글이 없습니다.');
-            const fileName = await saveFailedGeneration(chatPk, input, raw, schemaError, 'schema_validation');
-            schemaError.crxFailedFile = fileName;
-            throw schemaError;
+            throw new Error('생성된 데이터에 게시글이 없습니다.');
         }
 
         return {
@@ -2478,6 +3438,9 @@ globalThis.CommunityReactionsExtension = (() => {
             id: createId('crx'),
             chat_pk: chatPk,
             created_at: new Date().toISOString(),
+            now: input.reaction_mode === 'npc'
+                ? (computeLatestContentTimestamp(posts) || new Date().toISOString())
+                : new Date().toISOString(),
             generation: {
                 reaction_mode: input.reaction_mode || 'reader',
                 phone_app_id: input.phone_app_id || '',
@@ -2506,10 +3469,416 @@ globalThis.CommunityReactionsExtension = (() => {
                 include_hidden_messages: input.include_hidden_messages,
                 include_world_info: input.include_world_info,
                 include_character_card: input.include_character_card,
+                range_start: input.start,
+                range_end: input.end,
+                batch_id: input.batch_id || '',
             },
             phone: phonePayload,
             posts,
         };
+    }
+
+    async function generateReaction(input) {
+        const context = getContextSafe();
+        const chatPk = ensureChatPk(context);
+        const transcript = buildTranscript(context, input);
+        if (!transcript) {
+            throw new Error('선택한 범위에 생성할 대화 내용이 없습니다.');
+        }
+
+        const supplementalContext = await buildSupplementalContext(context, input, transcript);
+        const profileMemory = await collectNpcTwitterProfileMemory(chatPk, input);
+        const promptInput = profileMemory.length
+            ? { ...input, npc_twitter_profiles: profileMemory }
+            : input;
+        const prompt = input.reaction_mode === 'phone'
+            ? phone.buildPhoneGenerationPrompt(input, transcript, supplementalContext)
+            : prompts.buildGenerationPrompt(promptInput, transcript, supplementalContext);
+        const maxTokens = input.max_tokens || DEFAULT_MAX_TOKENS;
+        const raw = await requestGenerationRaw(context, input.apiSource, prompt, maxTokens);
+
+        let parsed;
+        try {
+            parsed = await parseGenerationJson(raw, { context, apiSource: input.apiSource, maxTokens, originalPrompt: prompt });
+        } catch (error) {
+            const fileName = await saveFailedGeneration(chatPk, input, raw, error, 'json_parse');
+            const parseError = new SyntaxError(`생성된 데이터에 문제가 있습니다. 실패 응답 저장: ${fileName}`);
+            parseError.crxFailedFile = fileName;
+            throw parseError;
+        }
+
+        try {
+            return finalizeGenerationResult(chatPk, input, parsed);
+        } catch (error) {
+            const fileName = await saveFailedGeneration(chatPk, input, raw, error, 'schema_validation');
+            error.crxFailedFile = fileName;
+            throw error;
+        }
+    }
+
+    function getAutoGenerationCategoryDefinitions(index) {
+        const categories = [];
+
+        for (const site of READER_SITE_KEYS) {
+            categories.push({
+                categoryKey: `reader-site:${site}`,
+                mode: 'reader',
+                site,
+                readerCommunityId: '',
+                readerCommunityTitle: '',
+                readerCommunityPrompt: '',
+                savedOptions: index.reader_site_options?.[site] || null,
+                label: `${SITE_PRESETS[site]?.label || site} (기본)`,
+            });
+        }
+
+        for (const appId of PHONE_APP_KEYS) {
+            categories.push({
+                categoryKey: `phone:${appId}`,
+                mode: 'phone',
+                site: appId,
+                savedOptions: index.phone_app_options?.[appId] || null,
+                label: `${PHONE_APP_PRESETS[appId]?.label || appId} (기본)`,
+            });
+        }
+
+        for (const topic of index.npc_topics || []) {
+            categories.push({
+                categoryKey: `npc:${topic.id}:${topic.site}`,
+                mode: 'npc',
+                site: topic.site,
+                topicId: topic.id,
+                topicTitle: topic.title,
+                topicPrompt: topic.prompt,
+                savedOptions: topic.generation_options || null,
+                label: topic.is_default ? `${topic.title} (기본)` : topic.title,
+            });
+        }
+
+        for (const community of index.reader_communities || []) {
+            categories.push({
+                categoryKey: `reader-custom:${community.id}:${community.site}`,
+                mode: 'reader',
+                site: community.site,
+                readerCommunityId: community.id,
+                readerCommunityTitle: community.title,
+                readerCommunityPrompt: community.prompt,
+                savedOptions: community.generation_options || null,
+                label: community.title,
+            });
+        }
+
+        return categories;
+    }
+
+    function getAutoGenerationCategories(index, settings) {
+        return getAutoGenerationCategoryDefinitions(index)
+            .filter(category => settings.enabled_categories.includes(category.categoryKey));
+    }
+
+    function buildAutoGenerationInput(context, category, settings) {
+        const generationOptions = normalizeGenerationOptions(category.savedOptions, category.site, category.mode)
+            || getDefaultGenerationOptions(category.site, category.mode);
+        const countryContext = getCountryContext(generationOptions.site_country, generationOptions.custom_site_country);
+        const preset = getGenerationPreset(category.site, category.mode);
+
+        return {
+            start: category.start,
+            end: category.end,
+            reaction_mode: category.mode,
+            phone_app_id: category.mode === 'phone' ? category.site : '',
+            phone_app_label: category.mode === 'phone' ? (PHONE_APP_PRESETS[category.site]?.label || '') : '',
+            character_name: getActiveCharacterName(context),
+            topic_id: category.mode === 'npc' ? category.topicId || '' : '',
+            topic_title: category.mode === 'npc' ? category.topicTitle || '' : '',
+            topic_prompt: category.mode === 'npc' ? category.topicPrompt || '' : '',
+            preserve_profile_identity: category.mode === 'npc' && category.site === 'twitter'
+                ? Boolean(generationOptions.preserve_profile_identity)
+                : false,
+            reader_community_id: category.mode === 'reader' ? category.readerCommunityId || '' : '',
+            reader_community_title: category.mode === 'reader' ? category.readerCommunityTitle || '' : '',
+            reader_community_prompt: category.mode === 'reader' ? category.readerCommunityPrompt || '' : '',
+            site: category.site,
+            selected_site_country: generationOptions.site_country,
+            site_country: resolveSiteCountryForGeneration(generationOptions.site_country, generationOptions.custom_site_country),
+            custom_site_country: generationOptions.custom_site_country || '',
+            site_country_label: countryContext.label,
+            site_country_language: countryContext.language,
+            site_country_language_label: countryContext.languageLabel,
+            is_american_country: countryContext.isAmerican,
+            output_language: generationOptions.output_language,
+            media_type: category.mode === 'reader' ? generationOptions.media_type : '',
+            apiSource: getEffectiveRequestProfileSource(context, generationOptions.api_source || 'main'),
+            generationApiSource: generationOptions.api_source || 'main',
+            max_tokens: generationOptions.max_tokens,
+            post_count: resolveAutoGenerationPostCount(category.site, settings.interval, preset.minPosts),
+            include_hidden_messages: Boolean(settings.include_hidden_override || generationOptions.include_hidden_messages),
+            include_world_info: Boolean(generationOptions.include_world_info),
+            include_character_card: Boolean(generationOptions.include_character_card),
+            has_anti: Boolean(generationOptions.has_anti),
+            preserve_original: Boolean(generationOptions.preserve_original),
+            custom_prompt: category.mode === 'reader' ? (category.readerCommunityPrompt || '') : '',
+        };
+    }
+
+    function buildSharedHistoryPlaceholder(start, end, sharedStart) {
+        const scopeNote = start > sharedStart
+            ? ` Within that shared history, react only to messages #${start} through #${end}; treat anything before #${start} as background context only, not as new content to react to.`
+            : '';
+        return `[Use the shared chat history provided once at the end of this message under "Shared chat history".${scopeNote}]`;
+    }
+
+    async function runBatchGeneration(context, chatPk, dueCategories) {
+        if (!dueCategories.length) {
+            return 0;
+        }
+
+        const sharedStart = Math.min(...dueCategories.map(category => category.input.start));
+        const sharedEnd = Math.max(...dueCategories.map(category => category.input.end));
+        const includeHidden = dueCategories.some(category => category.input.include_hidden_messages);
+        const sharedTranscript = buildTranscript(context, { start: sharedStart, end: sharedEnd, include_hidden_messages: includeHidden });
+        if (!sharedTranscript) {
+            const slice = context.chat.slice(sharedStart - 1, sharedEnd);
+            console.warn(`[${MODULE_NAME}] Auto generation skipped: empty transcript for range ${sharedStart}-${sharedEnd} (chat.length=${context.chat.length}, includeHidden=${includeHidden}).`, slice.map((m, i) => ({
+                index: sharedStart + i,
+                is_user: m?.is_user,
+                is_system: m?.is_system,
+                name: m?.name,
+                mes_length: String(m?.mes || '').length,
+            })));
+            return 0;
+        }
+
+        const tasks = [];
+        for (const category of dueCategories) {
+            try {
+                const input = category.input;
+                const supplementalContext = await buildSupplementalContext(context, input, sharedTranscript);
+                const profileMemory = await collectNpcTwitterProfileMemory(chatPk, input);
+                const promptInput = profileMemory.length ? { ...input, npc_twitter_profiles: profileMemory } : input;
+                const transcriptPlaceholder = buildSharedHistoryPlaceholder(input.start, input.end, sharedStart);
+                const singlePrompt = input.reaction_mode === 'phone'
+                    ? phone.buildPhoneGenerationPrompt(input, transcriptPlaceholder, supplementalContext)
+                    : prompts.buildGenerationPrompt(promptInput, transcriptPlaceholder, supplementalContext);
+                tasks.push({ id: category.categoryKey, input, prompt: singlePrompt });
+            } catch (error) {
+                console.error(`[${MODULE_NAME}] Failed to build auto-generation task for ${category.categoryKey}.`, error);
+            }
+        }
+
+        if (!tasks.length) {
+            return 0;
+        }
+
+        const apiSource = getEffectiveRequestProfileSource(context, 'main');
+        const batchMaxTokens = clampInteger(
+            tasks.reduce((sum, task) => sum + (task.input.max_tokens || DEFAULT_MAX_TOKENS), 0),
+            1000,
+            64000,
+            DEFAULT_MAX_TOKENS,
+        );
+        const batchPrompt = prompts.buildBatchPrompt(tasks, sharedTranscript);
+
+        let raw = '';
+        try {
+            raw = await requestGenerationRaw(context, apiSource, batchPrompt, batchMaxTokens);
+        } catch (error) {
+            console.error(`[${MODULE_NAME}] Auto generation request failed.`, error);
+            return 0;
+        }
+
+        let parsed;
+        try {
+            parsed = await parseGenerationJson(raw, { context, apiSource, maxTokens: batchMaxTokens, originalPrompt: batchPrompt });
+        } catch (error) {
+            for (const task of tasks) {
+                await saveFailedGeneration(chatPk, task.input, raw, error, 'json_parse').catch(() => {});
+            }
+            return 0;
+        }
+
+        let savedCount = 0;
+        for (const task of tasks) {
+            const taskResult = parsed?.results?.[task.id];
+            if (!taskResult || typeof taskResult !== 'object') {
+                await saveFailedGeneration(chatPk, task.input, JSON.stringify(taskResult ?? null), new Error('배치 응답에 결과가 없습니다.'), 'schema_validation').catch(() => {});
+                continue;
+            }
+            try {
+                const result = finalizeGenerationResult(chatPk, task.input, taskResult);
+                await saveResult(result);
+                savedCount += 1;
+                recordPendingAutoGenerationResult(result);
+            } catch (error) {
+                await saveFailedGeneration(chatPk, task.input, JSON.stringify(taskResult), error, 'schema_validation').catch(() => {});
+            }
+        }
+        return savedCount;
+    }
+
+    let autoGenerationBannerDismissTimer = null;
+    let autoGenerationBannerCloseTimer = null;
+
+    function ensureAutoGenerationBanner() {
+        let banner = document.getElementById('crx-auto-gen-banner');
+        if (banner) {
+            return banner;
+        }
+
+        banner = document.createElement('div');
+        banner.id = 'crx-auto-gen-banner';
+        banner.className = 'crx-auto-gen-banner is-hidden';
+        document.body.appendChild(banner);
+        return banner;
+    }
+
+    function clearAutoGenerationBannerTimers() {
+        if (autoGenerationBannerDismissTimer) {
+            window.clearTimeout(autoGenerationBannerDismissTimer);
+            autoGenerationBannerDismissTimer = null;
+        }
+        if (autoGenerationBannerCloseTimer) {
+            window.clearTimeout(autoGenerationBannerCloseTimer);
+            autoGenerationBannerCloseTimer = null;
+        }
+    }
+
+    function showAutoGenerationBanner(innerHtml, isDone = false) {
+        const banner = ensureAutoGenerationBanner();
+        clearAutoGenerationBannerTimers();
+        banner.classList.remove('is-closing');
+        banner.classList.add('is-hidden');
+        void banner.offsetWidth;
+        banner.classList.toggle('is-done', isDone);
+        banner.innerHTML = innerHtml;
+        banner.classList.remove('is-hidden');
+        return banner;
+    }
+
+    function showAutoGenerationBannerGenerating() {
+        showAutoGenerationBanner(
+            '<span class="crx-auto-gen-banner-spinner" aria-hidden="true"></span>'
+            + '<span class="crx-auto-gen-banner-text">커뮤니티 반응 생성 중</span>',
+        );
+    }
+
+    function showAutoGenerationBannerDone() {
+        const basic = getStoredUiMode() === 'basic';
+        const label = basic ? '반응 확인하기' : '휴대폰 확인하기';
+        const banner = showAutoGenerationBanner('<button type="button" class="crx-auto-gen-banner-button">' + label + '</button>', true);
+        banner.querySelector('.crx-auto-gen-banner-button')?.addEventListener('click', () => {
+            hideAutoGenerationBanner();
+            if (basic) {
+                void openBasicCollectionView();
+            } else {
+                void openPhoneHome();
+            }
+        });
+        autoGenerationBannerDismissTimer = window.setTimeout(() => hideAutoGenerationBanner(), 3000);
+    }
+
+    function hideAutoGenerationBanner() {
+        clearAutoGenerationBannerTimers();
+        const banner = document.getElementById('crx-auto-gen-banner');
+        if (!banner || banner.classList.contains('is-hidden')) {
+            return;
+        }
+        banner.classList.add('is-closing');
+        autoGenerationBannerCloseTimer = window.setTimeout(() => {
+            banner.classList.add('is-hidden');
+            banner.classList.remove('is-closing');
+            autoGenerationBannerCloseTimer = null;
+        }, 260);
+    }
+
+    async function runAutoGenerationCheck() {
+        if (autoGenerationInFlight) {
+            return;
+        }
+        autoGenerationInFlight = true;
+        try {
+            const context = getContextSafe();
+            if (!context?.chat?.length) {
+                return;
+            }
+
+            const chatPk = ensureChatPk(context);
+            const index = await loadIndex(chatPk);
+            const settings = normalizeAutoGenerationSettings(index.auto_generation);
+            if (!settings.enabled) {
+                return;
+            }
+
+            const currentLength = context.chat.length;
+            const baseline = Math.min(settings.last_triggered_length, currentLength);
+            const newAiMessageCount = countNewAiMessagesSince(context, baseline);
+            if (newAiMessageCount < settings.interval) {
+                return;
+            }
+
+            const categories = getAutoGenerationCategories(index, settings);
+            if (!categories.length) {
+                return;
+            }
+
+            const batchId = createId('crxbatch');
+            const dueCategories = categories.map(category => {
+                const dueCategory = { ...category, start: baseline + 1, end: currentLength };
+                dueCategory.input = buildAutoGenerationInput(context, dueCategory, settings);
+                dueCategory.input.batch_id = batchId;
+                return dueCategory;
+            });
+
+            const useWidgetIndicator = Boolean(index.widget_enabled);
+            if (useWidgetIndicator) {
+                setWidgetButtonGenerating(true);
+            } else {
+                showAutoGenerationBannerGenerating();
+            }
+            let savedCount = 0;
+            try {
+                savedCount = await runBatchGeneration(context, chatPk, dueCategories);
+            } finally {
+                if (useWidgetIndicator) {
+                    setWidgetButtonGenerating(false);
+                    if (savedCount === 0) {
+                        toastr.info('자동생성: 생성할 내용이 없었습니다.');
+                    }
+                } else if (savedCount > 0) {
+                    showAutoGenerationBannerDone();
+                } else {
+                    hideAutoGenerationBanner();
+                }
+            }
+            await updateAutoGenerationSettings(chatPk, {
+                last_triggered_length: currentLength,
+                last_triggered_ai_count: settings.last_triggered_ai_count + newAiMessageCount,
+                last_triggered_batch_id: batchId,
+            });
+        } catch (error) {
+            console.error(`[${MODULE_NAME}] Auto generation check failed.`, error);
+        } finally {
+            autoGenerationInFlight = false;
+        }
+    }
+
+    function setupAutoGenerationHooks() {
+        const context = getContextSafe();
+        const eventSource = context?.eventSource;
+        const eventTypes = context?.event_types || context?.eventTypes;
+        if (!eventSource || !eventTypes?.CHARACTER_MESSAGE_RENDERED) {
+            return;
+        }
+
+        eventSource.on(eventTypes.CHARACTER_MESSAGE_RENDERED, () => {
+            void runAutoGenerationCheck();
+        });
+
+        if (eventTypes.CHAT_CHANGED) {
+            eventSource.on(eventTypes.CHAT_CHANGED, () => {
+                void refreshWidgetButtonVisibility();
+            });
+        }
     }
 
     function normalizePosts(posts, input) {
@@ -2546,7 +3915,7 @@ globalThis.CommunityReactionsExtension = (() => {
             : Number.isFinite(explicitReplyCount) ? explicitReplyCount : replies.length;
         const normalized = isBoardSite(input.site) ? {
             id,
-            category: String(post.category || (input.site === 'everytime' ? '자유게시판' : input.reaction_mode === 'npc' ? '자유게시판' : 'BL 달글')),
+            ...(input.site === 'daumCafe' ? {} : { category: String(post.category || (input.site === 'everytime' ? '자유게시판' : input.reaction_mode === 'npc' ? '자유게시판' : 'BL 달글')) }),
             title: String(post.title || ''),
             created_at: createdAt,
             likes: Number(post.likes || 0),
@@ -2670,6 +4039,10 @@ globalThis.CommunityReactionsExtension = (() => {
     }
 
     async function openComposer() {
+        if (getStoredUiMode() === 'basic') {
+            await openBasicComposer();
+            return;
+        }
         await openPhoneComposerApp();
     }
 
@@ -2678,12 +4051,30 @@ globalThis.CommunityReactionsExtension = (() => {
             hideActiveHelpTooltip();
             if (phoneModal) {
                 showPhoneHome(phoneModal);
+            } else {
+                closeBasicModal();
             }
         };
 
         root.querySelector('#crx-back-phone-home')?.addEventListener('click', event => {
             event.preventDefault();
             closeComposerView();
+        });
+        root.querySelector('#crx-close-composer')?.addEventListener('click', event => {
+            event.preventDefault();
+            closeComposerView();
+        });
+        root.querySelector('#crx-basic-open-settings')?.addEventListener('click', event => {
+            event.preventDefault();
+            void openBasicSettings(() => openBasicComposer());
+        });
+        root.querySelector('#crx-basic-open-collection')?.addEventListener('click', event => {
+            event.preventDefault();
+            void openBasicCollectionView(() => openBasicComposer());
+        });
+        root.querySelector('#crx-open-library')?.addEventListener('click', event => {
+            event.preventDefault();
+            void openBasicLibrary();
         });
         root.querySelector('#crx-reaction-mode').addEventListener('change', () => syncComposerControls(root));
         root.querySelector('#crx-reader-community').addEventListener('change', () => syncComposerControls(root));
@@ -2746,7 +4137,7 @@ globalThis.CommunityReactionsExtension = (() => {
         root.querySelector('#crx-delete-reader-community').addEventListener('click', () => void handleDeleteReaderCommunity(root, chatPk));
         root.querySelector('#crx-save-topic').addEventListener('click', () => void handleSaveNpcTopic(root, chatPk));
         root.querySelector('#crx-delete-topic').addEventListener('click', () => void handleDeleteNpcTopic(root, chatPk));
-        root.querySelector('#crx-generate').addEventListener('click', () => void handleGenerate(root));
+        root.querySelector('#crx-generate').addEventListener('click', () => void handleGenerate(root, { basic: !phoneModal }));
         syncComposerControls(root);
         syncMessagePreviews(root, context);
     }
@@ -2912,7 +4303,7 @@ globalThis.CommunityReactionsExtension = (() => {
         }
     }
 
-    async function handleGenerate(root) {
+    async function handleGenerate(root, { basic = false } = {}) {
         const button = root.querySelector('#crx-generate');
         let loadingInterval = null;
         try {
@@ -2933,8 +4324,10 @@ globalThis.CommunityReactionsExtension = (() => {
             const result = await generateReaction(input);
             await saveResult(result);
             hideActiveHelpTooltip();
-            if (input.reaction_mode === 'phone') {
-                await openPhoneViewer(result, null, null, { notificationBadge: createPhoneNotificationBadge(result) });
+            if (basic) {
+                await openBasicResultView(result);
+            } else if (input.reaction_mode === 'phone') {
+                await openPhoneViewer(result, null, null, { notificationBadges: [createPhoneNotificationBadge(result)].filter(Boolean) });
             } else {
                 await openViewer(result);
             }
@@ -3147,9 +4540,12 @@ globalThis.CommunityReactionsExtension = (() => {
         state.activeAppKey = '';
         state.activeViewKey = `phone:${activeAppId}`;
         state.activeCommunity = activeAppId;
-        state.phoneNotificationBadge = options.notificationBadge || null;
+        const explicitBadges = Array.isArray(options.notificationBadges) ? options.notificationBadges : [];
+        const consumedResults = state.pendingAutoGenerationResults;
+        state.pendingAutoGenerationResults = [];
+        state.phoneNotificationBadges = [...explicitBadges, ...deriveBadgesFromPendingResults(consumedResults)];
         const initialApps = getInitialPhoneViewerApps(result, activeAppId, actualIndex);
-        const modal = createModal(phone.buildPhoneViewerHtml({ apps: initialApps, activeAppId, notificationBadge: state.phoneNotificationBadge }), 'crx-phone-viewer-modal');
+        const modal = createModal(phone.buildPhoneViewerHtml({ apps: initialApps, activeAppId, notificationBadges: state.phoneNotificationBadges }), 'crx-phone-viewer-modal' + (getStoredPhoneFullscreen() ? ' full-screen' : ''));
         state.viewerModal = modal;
         bindPhoneViewerFrame(modal);
         bindPhoneViewerDynamicContent(modal);
@@ -3172,7 +4568,7 @@ globalThis.CommunityReactionsExtension = (() => {
             return;
         }
 
-        replacePhoneViewerPopupContent(modal, phone.buildPhoneViewerHtml({ apps, activeAppId, notificationBadge: state.phoneNotificationBadge }));
+        replacePhoneViewerPopupContent(modal, phone.buildPhoneViewerHtml({ apps, activeAppId, notificationBadges: state.phoneNotificationBadges }));
         bindPhoneViewerDynamicContent(modal);
     }
 
@@ -3349,7 +4745,7 @@ globalThis.CommunityReactionsExtension = (() => {
 
         section.innerHTML = templates.buildCommunityPhoneViewerHtml(result, actualIndex);
         modal.querySelector('.crx-phone-device')?.setAttribute('data-active-community-app', activeAppKey);
-        bindViewer(modal, actualIndex);
+        bindViewer(modal, actualIndex, section);
         if (targetItem) {
             await renderMorePosts();
         }
@@ -3409,7 +4805,7 @@ globalThis.CommunityReactionsExtension = (() => {
                 if (appIcon.dataset.phoneAction === 'wallpaperSettings') {
                     event.preventDefault();
                     event.stopPropagation();
-                    openPhoneWallpaperSettings();
+                    openPhoneAppById(modal, 'setting');
                     return;
                 }
                 if (appIcon.dataset.phoneAction === 'openCommunityApp') {
@@ -3442,6 +4838,14 @@ globalThis.CommunityReactionsExtension = (() => {
 
             const googleBack = closestInModal(target, '.crx-phone-google-back', modal);
             if (googleBack) {
+                event.preventDefault();
+                event.stopPropagation();
+                showPhoneHome(modal);
+                return;
+            }
+
+            const paymentHomeButton = closestInModal(target, '.crx-phone-payment-home-button', modal);
+            if (paymentHomeButton) {
                 event.preventDefault();
                 event.stopPropagation();
                 showPhoneHome(modal);
@@ -3578,6 +4982,12 @@ globalThis.CommunityReactionsExtension = (() => {
         if (activeApp && appId === 'paymentHistory') {
             setActivePhonePaymentBank(device, activeApp, options.paymentBankTheme || '');
         }
+        if (activeApp && appId === 'setting') {
+            void renderPhoneSettingsApp(modal);
+        }
+        if (activeApp && appId === 'collectionView') {
+            void renderPhoneCollectionApp(modal);
+        }
     }
 
     function openPhoneFolder(modal, folderKey = 'community') {
@@ -3647,6 +5057,13 @@ globalThis.CommunityReactionsExtension = (() => {
         }
         if (state.viewerMode === 'phoneComposer') {
             hideActiveHelpTooltip();
+            state.viewerMode = 'phone';
+            state.activeResult = null;
+            state.activeCommunity = '';
+            state.activeViewKey = '';
+        }
+        if (state.viewerMode === 'phoneSettings') {
+            setPhoneWallpaperPreviewUrl(modal.querySelector('.crx-phone-settings'), '');
             state.viewerMode = 'phone';
             state.activeResult = null;
             state.activeCommunity = '';
@@ -4373,12 +5790,18 @@ globalThis.CommunityReactionsExtension = (() => {
         list.closest('.crx-phone-payment-card')?.querySelector('.crx-phone-payment-more')?.classList.toggle('is-hidden', nextRendered >= transactions.length);
     }
 
-    function bindViewer(modal, index) {
+    function bindViewer(modal, index, scope = modal) {
         modal.querySelector('#crx-post-list')?.addEventListener('scroll', () => void maybeLoadMoreOnScroll());
-        modal.querySelector('#crx-back-phone-home')?.addEventListener('click', () => {
+        scope.querySelector('#crx-back-phone-home')?.addEventListener('click', () => {
+            if (state.boardDetailPostKey) {
+                state.boardDetailPostKey = null;
+                renderBoardList(true);
+                return;
+            }
             showPhoneHome(modal);
         });
-        modal.querySelector('#crx-toggle-delete-mode')?.addEventListener('click', () => toggleDeleteMode());
+        modal.querySelector('.crx-write')?.addEventListener('click', () => openPostWriteModal());
+        modal.querySelector('#crx-header-more')?.addEventListener('click', event => openHeaderMoreMenu(event.currentTarget));
         modal.querySelector('#crx-community-select')?.addEventListener('change', async function () {
             const firstItem = getAppItems(index, state.activeAppKey).find(x => getItemViewKey(x) === this.value);
             if (!firstItem) {
@@ -4390,7 +5813,7 @@ globalThis.CommunityReactionsExtension = (() => {
         modal.querySelector('#crx-delete-selected-posts')?.addEventListener('click', () => void deleteSelectedPosts());
         modal.querySelector('#crx-delete-category')?.addEventListener('click', () => void deleteCurrentCategoryFiles(index));
         modal.querySelector('#crx-post-list')?.addEventListener('click', event => {
-            const boardEdit = event.target.closest?.('#crx-daum-edit, #crx-everytime-edit, #crx-webnovel-edit');
+            const boardEdit = event.target.closest?.('#crx-webnovel-edit');
             if (boardEdit) {
                 event.preventDefault();
                 event.stopPropagation();
@@ -4431,10 +5854,64 @@ globalThis.CommunityReactionsExtension = (() => {
                 return;
             }
 
-            const back = event.target.closest?.('.crx-daum-back, .crx-daum-return-to-list');
-            if (back) {
-                state.boardDetailPostKey = null;
-                renderBoardList(true);
+            const commentWrite = event.target.closest?.('.crx-comment-write');
+            if (commentWrite) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (!state.deleteMode) {
+                    openCommentWriteModal(commentWrite.dataset.postKey || '');
+                }
+                return;
+            }
+
+            const replyMenu = event.target.closest?.('.crx-daum-reply-menu');
+            if (replyMenu) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (!state.deleteMode) {
+                    const replyElement = replyMenu.closest('.crx-daum-reply');
+                    openReplyActionMenu(replyMenu, replyElement?.dataset?.postKey || '', replyElement?.dataset?.replyId || '');
+                }
+                return;
+            }
+
+            const everytimeCommentSubmit = event.target.closest?.('.crx-everytime-comment-submit');
+            if (everytimeCommentSubmit) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (!state.deleteMode) {
+                    const wrap = everytimeCommentSubmit.closest('.crx-everytime-comment-input');
+                    const field = wrap?.querySelector('.crx-everytime-comment-field');
+                    const content = field?.value || '';
+                    if (field) {
+                        field.value = '';
+                    }
+                    void submitUserComment(wrap?.dataset?.postKey || '', content, '');
+                }
+                return;
+            }
+
+            const everytimeReplyComment = event.target.closest?.('.crx-everytime-reply-comment');
+            if (everytimeReplyComment) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (!state.deleteMode) {
+                    const replyElement = everytimeReplyComment.closest('.crx-everytime-reply');
+                    if (replyElement) {
+                        toggleEverytimeInlineCompose(replyElement, replyElement.dataset.postKey || '', replyElement.dataset.replyId || '');
+                    }
+                }
+                return;
+            }
+
+            const everytimeReplyMore = event.target.closest?.('.crx-everytime-reply-more');
+            if (everytimeReplyMore) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (!state.deleteMode) {
+                    const replyElement = everytimeReplyMore.closest('.crx-everytime-reply');
+                    void openPostEditor(replyElement?.dataset?.postKey || '', 'reply', replyElement?.dataset?.replyId || '');
+                }
                 return;
             }
 
@@ -4497,6 +5974,524 @@ globalThis.CommunityReactionsExtension = (() => {
         modal.querySelector('.crx-modal-backdrop').addEventListener('click', closePostEditor);
         root.querySelector('#crx-cancel-post-edit').addEventListener('click', closePostEditor);
         root.querySelector('#crx-save-post-edit').addEventListener('click', () => void handleSavePostEditor(root, target));
+    }
+
+    function closePostWriteModal() {
+        state.postWriteModal?.remove();
+        state.postWriteModal = null;
+    }
+
+    function openPostWriteModal() {
+        const latestItem = state.communityItems[0];
+        if (!latestItem) {
+            toastr.error('최근 생성된 게시글이 없어 글을 작성할 수 없습니다.');
+            return;
+        }
+
+        closePostWriteModal();
+        const modal = createModal(templates.buildPostWriteHtml(), 'crx-post-write-modal');
+        state.postWriteModal = modal;
+        const root = modal.querySelector('.crx-post-write');
+        modal.querySelector('.crx-modal-backdrop').addEventListener('click', closePostWriteModal);
+        root.querySelector('#crx-cancel-post-write').addEventListener('click', closePostWriteModal);
+        root.querySelector('#crx-submit-post-write').addEventListener('click', () => void handleSubmitPostWrite(root, latestItem));
+    }
+
+    async function handleSubmitPostWrite(root, latestItem) {
+        const title = String(root.querySelector('#crx-write-post-title')?.value || '').trim();
+        const content = String(root.querySelector('#crx-write-post-content')?.value || '').trim();
+        if (!title || !content) {
+            toastr.warning('제목과 내용을 모두 입력해주세요.');
+            return;
+        }
+
+        closePostWriteModal();
+
+        try {
+            const result = state.communityResults.get(latestItem.id) || await readJson(latestItem.path);
+            state.communityResults.set(result.id, result);
+
+            const basePost = result.posts[0] || null;
+            let createdAt;
+            if (result.generation.reaction_mode === 'reader') {
+                createdAt = new Date().toISOString();
+            } else {
+                const baseMs = basePost ? Date.parse(basePost.created_at) : NaN;
+                const startMs = Number.isFinite(baseMs) ? baseMs : Date.now();
+                createdAt = new Date(startMs + randomInt(60 * 1000, 2 * 60 * 60 * 1000)).toISOString();
+            }
+
+            const newPost = {
+                id: createId('post_user'),
+                ...(result.generation.site === 'daumCafe' ? {} : { category: basePost?.category || '자유게시판' }),
+                title,
+                created_at: createdAt,
+                likes: 0,
+                views: 0,
+                replies_count: 0,
+                replies: [],
+                is_user: true,
+            };
+            if (result.generation.preserve_original) {
+                newPost.original = { language: result.generation.site_country_language || 'ko', content };
+                newPost.translation = { language: result.generation.output_language || 'ko', content };
+            } else {
+                newPost.content = content;
+            }
+
+            result.posts.unshift(newPost);
+            bumpResultNow(result, newPost.created_at);
+            await updateResult(result);
+            toastr.success('게시글을 작성했습니다. 댓글이 곧 생성됩니다.');
+
+            insertUserPostIntoCommunityState(result, newPost);
+            void generateUserPostComments(result.chat_pk, result.id, latestItem.path, newPost.id);
+        } catch (error) {
+            console.error('[Community Reactions] Failed to save user-written post.', error);
+            toastr.error('게시글 작성에 실패했습니다.');
+        }
+    }
+
+    function insertUserPostIntoCommunityState(result, post) {
+        const key = getPostKey(result.id, post.id);
+        const insertAt = state.communityPosts.findIndex(item => item.result.id === result.id);
+        if (insertAt < 0) {
+            return;
+        }
+        state.communityPosts.splice(insertAt, 0, { key, post, result });
+        if (!state.viewerModal || state.boardDetailPostKey) {
+            return;
+        }
+        const list = state.viewerModal.querySelector('#crx-post-list');
+        state.boardListScrollTop = list?.scrollTop || 0;
+        renderBoardList(true);
+    }
+
+    function closeCommentWriteModal() {
+        state.commentWriteModal?.remove();
+        state.commentWriteModal = null;
+    }
+
+    function openCommentWriteModal(postKey, targetReplyId = '') {
+        const entry = state.communityPosts.find(item => item.key === postKey);
+        if (!entry) {
+            toastr.error('댓글을 작성할 게시글을 찾을 수 없습니다.');
+            return;
+        }
+
+        closeCommentWriteModal();
+        const modal = createModal(templates.buildCommentWriteHtml(), 'crx-comment-write-modal');
+        state.commentWriteModal = modal;
+        const root = modal.querySelector('.crx-comment-write');
+        modal.querySelector('.crx-modal-backdrop').addEventListener('click', closeCommentWriteModal);
+        root.querySelector('#crx-cancel-comment-write').addEventListener('click', closeCommentWriteModal);
+        root.querySelector('#crx-submit-comment-write').addEventListener('click', () => {
+            const content = root.querySelector('#crx-write-comment-content')?.value || '';
+            closeCommentWriteModal();
+            void submitUserComment(postKey, content, targetReplyId);
+        });
+    }
+
+    function closeReplyActionMenu() {
+        document.removeEventListener('pointerdown', handleReplyActionMenuOutsideClick, true);
+        state.replyActionMenu?.remove();
+        state.replyActionMenu = null;
+    }
+
+    function handleReplyActionMenuOutsideClick(event) {
+        const menu = state.replyActionMenu;
+        if (!menu || menu.contains(event.target)) {
+            return;
+        }
+        closeReplyActionMenu();
+    }
+
+    function openReplyActionMenu(anchor, postKey, replyId) {
+        closeReplyActionMenu();
+        const rect = anchor.getBoundingClientRect();
+        const menu = document.createElement('div');
+        menu.className = 'crx-reply-action-menu';
+        menu.style.top = `${rect.bottom + 4}px`;
+        menu.style.left = `${Math.max(8, rect.right - 130)}px`;
+        menu.innerHTML = '<button class="crx-reply-action-edit" type="button">수정하기</button>'
+            + '<button class="crx-reply-action-reply" type="button">답댓글</button>';
+        document.body.appendChild(menu);
+        state.replyActionMenu = menu;
+        menu.querySelector('.crx-reply-action-edit').addEventListener('click', () => {
+            closeReplyActionMenu();
+            openPostEditor(postKey, 'reply', replyId);
+        });
+        menu.querySelector('.crx-reply-action-reply').addEventListener('click', () => {
+            closeReplyActionMenu();
+            openCommentWriteModal(postKey, replyId);
+        });
+        document.addEventListener('pointerdown', handleReplyActionMenuOutsideClick, true);
+    }
+
+    function closeHeaderMoreMenu() {
+        document.removeEventListener('pointerdown', handleHeaderMoreMenuOutsideClick, true);
+        state.headerMoreMenu?.remove();
+        state.headerMoreMenu = null;
+    }
+
+    function handleHeaderMoreMenuOutsideClick(event) {
+        const menu = state.headerMoreMenu;
+        if (!menu || menu.contains(event.target)) {
+            return;
+        }
+        closeHeaderMoreMenu();
+    }
+
+    function openHeaderMoreMenu(anchor) {
+        closeHeaderMoreMenu();
+        const renderer = getCommunityRenderer();
+        const inDetail = renderer?.viewType === 'board' && Boolean(state.boardDetailPostKey);
+        const items = inDetail
+            ? [{ label: '수정하기', action: () => openPostEditor(state.boardDetailPostKey, 'post') }]
+            : [{ label: '휴지통', action: () => toggleDeleteMode() }];
+
+        const rect = anchor.getBoundingClientRect();
+        const menu = document.createElement('div');
+        menu.className = 'crx-reply-action-menu';
+        menu.style.top = `${rect.bottom + 4}px`;
+        menu.style.left = `${Math.max(8, rect.right - 130)}px`;
+        menu.innerHTML = items.map(item => `<button type="button">${escapeHtml(item.label)}</button>`).join('');
+        document.body.appendChild(menu);
+        state.headerMoreMenu = menu;
+        menu.querySelectorAll('button').forEach((button, index) => {
+            button.addEventListener('click', () => {
+                closeHeaderMoreMenu();
+                items[index].action();
+            });
+        });
+        document.addEventListener('pointerdown', handleHeaderMoreMenuOutsideClick, true);
+    }
+
+    async function submitUserComment(postKey, content, targetReplyId = '') {
+        const trimmed = String(content || '').trim();
+        if (!trimmed) {
+            toastr.warning('댓글 내용을 입력해주세요.');
+            return;
+        }
+
+        const entry = state.communityPosts.find(item => item.key === postKey);
+        if (!entry) {
+            toastr.error('댓글을 작성할 게시글을 찾을 수 없습니다.');
+            return;
+        }
+
+        try {
+            const { post, result } = entry;
+            const replies = Array.isArray(post.replies) ? post.replies : (post.replies = []);
+            const lastReply = replies[replies.length - 1] || null;
+
+            let createdAt;
+            if (result.generation.reaction_mode === 'reader') {
+                createdAt = new Date().toISOString();
+            } else {
+                const baseMs = lastReply ? Date.parse(lastReply.created_at) : Date.parse(post.created_at);
+                const startMs = Number.isFinite(baseMs) ? baseMs : Date.now();
+                createdAt = new Date(startMs + randomInt(10 * 1000, 10 * 60 * 1000)).toISOString();
+            }
+
+            const newComment = {
+                id: createId('reply_user'),
+                is_reply: Boolean(targetReplyId),
+                ...(targetReplyId ? { reply_to: targetReplyId } : {}),
+                created_at: createdAt,
+                is_user: true,
+            };
+            if (result.generation.preserve_original) {
+                newComment.original = { language: result.generation.site_country_language || 'ko', content: trimmed };
+                newComment.translation = { language: result.generation.output_language || 'ko', content: trimmed };
+            } else {
+                newComment.content = trimmed;
+            }
+
+            const targetIndex = targetReplyId ? replies.findIndex(reply => reply.id === targetReplyId) : -1;
+            if (targetIndex >= 0) {
+                replies.splice(targetIndex + 1, 0, newComment);
+            } else {
+                replies.push(newComment);
+            }
+            post.replies_count = replies.length;
+            bumpResultNow(result, newComment.created_at);
+            await updateResult(result);
+            toastr.success('댓글을 작성했습니다. 추가 댓글이 곧 생성됩니다.');
+
+            if (state.viewerModal && state.boardDetailPostKey === postKey) {
+                renderBoardDetail();
+            }
+
+            void generateUserCommentReactions(result.chat_pk, result.id, post.id, newComment.id, targetReplyId);
+        } catch (error) {
+            console.error('[Community Reactions] Failed to save user-written comment.', error);
+            toastr.error('댓글 작성에 실패했습니다.');
+        }
+    }
+
+    async function generateUserCommentReactions(chatPk, resultId, postId, newCommentId, targetReplyId = '') {
+        try {
+            const context = getContextSafe();
+            const index = await loadIndex(chatPk);
+            const item = (index.items || []).find(entry => entry.id === resultId);
+            if (!item) {
+                return;
+            }
+            const result = await readJson(item.path);
+            const post = result.posts.find(entry => entry.id === postId);
+            if (!post) {
+                return;
+            }
+            const newComment = Array.isArray(post.replies) ? post.replies.find(entry => entry.id === newCommentId) : null;
+            if (!newComment) {
+                return;
+            }
+
+            const input = buildCommentGenerationInput(context, index, result.generation);
+            const transcript = buildTranscript(context, input);
+            if (!transcript) {
+                console.warn('[Community Reactions] Skipped comment reaction generation: empty transcript.');
+                return;
+            }
+
+            const supplementalContext = await buildSupplementalContext(context, input, transcript);
+            const getReplyText = reply => (result.generation.preserve_original
+                ? (reply.original?.content || reply.translation?.content || '')
+                : (reply.content || ''));
+            const targetReply = targetReplyId
+                ? post.replies.find(entry => entry.id === targetReplyId)
+                : null;
+            const postJson = JSON.stringify({
+                title: post.title,
+                content: result.generation.preserve_original ? undefined : post.content,
+                original: result.generation.preserve_original ? post.original : undefined,
+                translation: result.generation.preserve_original ? post.translation : undefined,
+                replies: post.replies
+                    .filter(entry => entry.id !== newCommentId)
+                    .map(entry => ({ id: entry.id, is_reply: entry.is_reply, content: getReplyText(entry) })),
+            });
+            const commentTarget = {
+                kind: 'new_comment',
+                postJson,
+                newComment: getReplyText(newComment),
+                isReplyToContent: targetReply ? getReplyText(targetReply) : '',
+                postIsUserWritten: Boolean(post.is_user),
+            };
+
+            const prompt = prompts.buildGenerationPrompt(input, transcript, supplementalContext, commentTarget);
+            const maxTokens = input.max_tokens || DEFAULT_MAX_TOKENS;
+            const raw = await requestGenerationRaw(context, input.apiSource, prompt, maxTokens);
+            const parsed = await parseGenerationJson(raw, { context, apiSource: input.apiSource, maxTokens, originalPrompt: prompt });
+
+            const newCommentCreatedMs = Date.parse(newComment.created_at) || Date.now();
+            const rawReplies = Array.isArray(parsed.replies) ? parsed.replies.slice(0, 8) : [];
+            const replyDates = createAscendingDateSeriesAfter(rawReplies.length, newCommentCreatedMs, 5 * 60 * 1000);
+            const normalizedReplies = rawReplies
+                .map((reply, replyIndex) => normalizeReply(reply, post.id, post.replies.length + replyIndex, input, newCommentCreatedMs, replyDates[replyIndex] || null))
+                .filter(Boolean);
+
+            const freshResult = await readJson(item.path);
+            const freshPost = freshResult.posts.find(entry => entry.id === postId);
+            if (!freshPost) {
+                return;
+            }
+            const views = Number(parsed.views);
+            const likes = Number(parsed.likes);
+            freshPost.views = Number.isFinite(views) ? Math.max(0, Math.round(views)) : freshPost.views;
+            freshPost.likes = Number.isFinite(likes) ? Math.max(0, Math.round(likes)) : freshPost.likes;
+
+            const continuingReplies = normalizedReplies.filter(reply => reply.is_reply);
+            continuingReplies.forEach(reply => { reply.reply_to = newCommentId; });
+            const topLevelReplies = normalizedReplies.filter(reply => !reply.is_reply);
+
+            const freshReplies = Array.isArray(freshPost.replies) ? freshPost.replies : [];
+            const newCommentIndex = freshReplies.findIndex(entry => entry.id === newCommentId);
+            if (newCommentIndex >= 0) {
+                freshReplies.splice(newCommentIndex + 1, 0, ...continuingReplies);
+            } else {
+                freshReplies.push(...continuingReplies);
+            }
+            freshReplies.push(...topLevelReplies);
+            freshPost.replies = freshReplies;
+            freshPost.replies_count = freshPost.replies.length;
+
+            const newestReplyMs = normalizedReplies
+                .map(reply => Date.parse(reply.created_at))
+                .filter(Number.isFinite)
+                .reduce((newest, time) => Math.max(newest, time), -Infinity);
+            const fileCreatedMs = Date.parse(freshResult.created_at) || -Infinity;
+            if (Number.isFinite(newestReplyMs) && newestReplyMs > fileCreatedMs) {
+                freshResult.created_at = new Date(newestReplyMs).toISOString();
+            }
+            if (Number.isFinite(newestReplyMs)) {
+                bumpResultNow(freshResult, new Date(newestReplyMs).toISOString());
+            }
+
+            await updateResult(freshResult);
+            refreshLiveViewAfterCommentGeneration(resultId, postId, freshPost);
+        } catch (error) {
+            console.error('[Community Reactions] Failed to generate comment reactions.', error);
+        }
+    }
+
+    function toggleEverytimeInlineCompose(replyElement, postKey, replyId) {
+        const existing = replyElement.nextElementSibling;
+        if (existing?.classList?.contains('crx-everytime-inline-compose')) {
+            existing.remove();
+            return;
+        }
+        replyElement.parentElement?.querySelectorAll('.crx-everytime-inline-compose').forEach(node => node.remove());
+        const box = document.createElement('div');
+        box.className = 'crx-everytime-inline-compose';
+        box.innerHTML = '<textarea class="crx-everytime-inline-compose-field" placeholder="답댓글을 입력하세요."></textarea>'
+            + '<div class="crx-everytime-inline-compose-actions">'
+            + '<button class="crx-everytime-inline-compose-cancel" type="button">취소</button>'
+            + '<button class="crx-everytime-inline-compose-submit" type="button">작성</button>'
+            + '</div>';
+        replyElement.insertAdjacentElement('afterend', box);
+        box.querySelector('.crx-everytime-inline-compose-field')?.focus();
+        box.querySelector('.crx-everytime-inline-compose-cancel').addEventListener('click', () => box.remove());
+        box.querySelector('.crx-everytime-inline-compose-submit').addEventListener('click', () => {
+            const content = box.querySelector('.crx-everytime-inline-compose-field')?.value || '';
+            box.remove();
+            void submitUserComment(postKey, content, replyId);
+        });
+    }
+
+    function resolveSavedApiSourceForGeneration(index, generation) {
+        let savedOptions = null;
+        if (generation.reaction_mode === 'npc' && generation.topic_id) {
+            savedOptions = getNpcTopic(index, generation.topic_id)?.generation_options || null;
+        } else if (generation.reader_community_id) {
+            savedOptions = getReaderCommunity(index, generation.reader_community_id)?.generation_options || null;
+        } else {
+            savedOptions = index.reader_site_options?.[generation.site] || null;
+        }
+        const normalized = normalizeGenerationOptions(savedOptions, generation.site, generation.reaction_mode)
+            || getDefaultGenerationOptions(generation.site, generation.reaction_mode);
+        return normalized.api_source || 'main';
+    }
+
+    function buildCommentGenerationInput(context, index, generation) {
+        return {
+            start: generation.range_start,
+            end: generation.range_end,
+            reaction_mode: generation.reaction_mode || 'reader',
+            character_name: generation.character_name || getActiveCharacterName(context),
+            topic_id: generation.topic_id || '',
+            topic_title: generation.topic_title || '',
+            topic_prompt: generation.topic_prompt || '',
+            reader_community_id: generation.reader_community_id || '',
+            reader_community_title: generation.reader_community_title || '',
+            reader_community_prompt: generation.reader_community_prompt || '',
+            site: generation.site,
+            selected_site_country: generation.selected_site_country || generation.site_country,
+            site_country: generation.site_country,
+            custom_site_country: generation.custom_site_country || '',
+            site_country_label: generation.site_country_label || '',
+            site_country_language: generation.site_country_language || '',
+            site_country_language_label: generation.site_country_language_label || '',
+            is_american_country: Boolean(generation.is_american_country),
+            output_language: generation.output_language,
+            apiSource: getEffectiveRequestProfileSource(context, resolveSavedApiSourceForGeneration(index, generation)),
+            max_tokens: generation.max_tokens,
+            include_hidden_messages: Boolean(generation.include_hidden_messages),
+            include_world_info: Boolean(generation.include_world_info),
+            include_character_card: Boolean(generation.include_character_card),
+            has_anti: Boolean(generation.has_anti),
+            preserve_original: Boolean(generation.preserve_original),
+            media_type: generation.media_type,
+            custom_prompt: generation.reaction_mode === 'reader' ? (generation.reader_community_prompt || '') : '',
+        };
+    }
+
+    async function generateUserPostComments(chatPk, resultId, resultPath, postId) {
+        try {
+            const context = getContextSafe();
+            const index = await loadIndex(chatPk);
+            const result = await readJson(resultPath);
+            const post = result.posts.find(item => item.id === postId);
+            if (!post) {
+                return;
+            }
+
+            const input = buildCommentGenerationInput(context, index, result.generation);
+            const transcript = buildTranscript(context, input);
+            if (!transcript) {
+                console.warn('[Community Reactions] Skipped comment generation for user post: empty transcript.');
+                return;
+            }
+
+            const supplementalContext = await buildSupplementalContext(context, input, transcript);
+            const commentTarget = {
+                kind: 'new_post',
+                title: post.title,
+                content: result.generation.preserve_original
+                    ? (post.original?.content || post.translation?.content || '')
+                    : (post.content || ''),
+                created_at: post.created_at,
+            };
+            const prompt = prompts.buildGenerationPrompt(input, transcript, supplementalContext, commentTarget);
+            const maxTokens = input.max_tokens || DEFAULT_MAX_TOKENS;
+            const raw = await requestGenerationRaw(context, input.apiSource, prompt, maxTokens);
+            const parsed = await parseGenerationJson(raw, { context, apiSource: input.apiSource, maxTokens, originalPrompt: prompt });
+
+            const postCreatedMs = Date.parse(post.created_at) || Date.now();
+            const rawReplies = Array.isArray(parsed.replies) ? parsed.replies.slice(0, 8) : [];
+            const replyDates = createAscendingDateSeriesAfter(rawReplies.length, postCreatedMs, 5 * 60 * 1000);
+            const normalizedReplies = rawReplies
+                .map((reply, replyIndex) => normalizeReply(reply, post.id, replyIndex, input, postCreatedMs, replyDates[replyIndex] || null))
+                .filter(Boolean);
+
+            const freshResult = await readJson(resultPath);
+            const freshPost = freshResult.posts.find(item => item.id === postId);
+            if (!freshPost) {
+                return;
+            }
+            const views = Number(parsed.views);
+            const likes = Number(parsed.likes);
+            freshPost.views = Number.isFinite(views) ? Math.max(0, Math.round(views)) : freshPost.views;
+            freshPost.likes = Number.isFinite(likes) ? Math.max(0, Math.round(likes)) : freshPost.likes;
+            freshPost.replies = normalizedReplies;
+            freshPost.replies_count = normalizedReplies.length;
+
+            const newestReplyMs = normalizedReplies
+                .map(reply => Date.parse(reply.created_at))
+                .filter(Number.isFinite)
+                .reduce((newest, time) => Math.max(newest, time), -Infinity);
+            const fileCreatedMs = Date.parse(freshResult.created_at) || -Infinity;
+            if (Number.isFinite(newestReplyMs) && newestReplyMs > fileCreatedMs) {
+                freshResult.created_at = new Date(newestReplyMs).toISOString();
+            }
+            if (Number.isFinite(newestReplyMs)) {
+                bumpResultNow(freshResult, new Date(newestReplyMs).toISOString());
+            }
+
+            await updateResult(freshResult);
+            refreshLiveViewAfterCommentGeneration(resultId, postId, freshPost);
+        } catch (error) {
+            console.error('[Community Reactions] Failed to generate comments for user post.', error);
+        }
+    }
+
+    function refreshLiveViewAfterCommentGeneration(resultId, postId, updatedPost) {
+        const key = getPostKey(resultId, postId);
+        const entry = state.communityPosts.find(item => item.key === key);
+        if (entry) {
+            entry.post.views = updatedPost.views;
+            entry.post.likes = updatedPost.likes;
+            entry.post.replies = updatedPost.replies;
+            entry.post.replies_count = updatedPost.replies_count;
+        }
+        if (!state.viewerModal) {
+            return;
+        }
+        if (state.boardDetailPostKey === key) {
+            renderBoardDetail();
+        } else if (entry && !state.boardDetailPostKey) {
+            renderBoardList(true);
+        }
     }
 
     function getPostEditorInput(root, id) {
@@ -4567,9 +6562,13 @@ globalThis.CommunityReactionsExtension = (() => {
         applyPostEditorContentValues(root, item, result, prefix);
     }
 
-    function applyBoardPostEditorValues(root, item, result) {
-        item.category = readPostEditorString(root, 'crx-edit-category') || item.category || '';
-        item.title = readPostEditorString(root, 'crx-edit-title') || item.title || '';
+    function applyBoardPostEditorValues(root, item, result, targetType = 'post') {
+        if (targetType !== 'reply') {
+            if (result?.generation?.site !== 'daumCafe') {
+                item.category = readPostEditorString(root, 'crx-edit-category') || item.category || '';
+            }
+            item.title = readPostEditorString(root, 'crx-edit-title') || item.title || '';
+        }
         applyCommonPostEditorValues(root, item, result);
     }
 
@@ -4583,7 +6582,7 @@ globalThis.CommunityReactionsExtension = (() => {
     function applyPostEditorValues(root, target) {
         const site = target.result?.generation?.site || '';
         if (site === 'daumCafe' || site === 'everytime') {
-            applyBoardPostEditorValues(root, target.item, target.result);
+            applyBoardPostEditorValues(root, target.item, target.result, target.targetType);
             return;
         }
         if (site === 'webNovelReview') {
@@ -4641,10 +6640,7 @@ globalThis.CommunityReactionsExtension = (() => {
 
         state.deleteMode = force == null ? !state.deleteMode : Boolean(force);
         const viewer = state.viewerModal.querySelector('.crx-viewer');
-        const button = state.viewerModal.querySelector('#crx-toggle-delete-mode');
         viewer?.classList.toggle('is-delete-mode', state.deleteMode);
-        button?.classList.toggle('is-active', state.deleteMode);
-        button?.setAttribute('aria-pressed', String(state.deleteMode));
 
         if (!state.deleteMode) {
             state.viewerModal.querySelectorAll('.crx-post-check input:checked').forEach(input => {
@@ -4850,12 +6846,29 @@ globalThis.CommunityReactionsExtension = (() => {
     }
 
     function getCommunityReferenceDate() {
+        const mode = state.communityPosts[0]?.result?.generation?.reaction_mode;
+        if (mode === 'npc') {
+            const cachedMs = Date.parse(state.communityPosts[0]?.result?.now);
+            if (Number.isFinite(cachedMs)) {
+                return new Date(cachedMs);
+            }
+            const newestTime = state.communityPosts
+                .map(entry => getDateOrNull(entry.post?.created_at)?.getTime())
+                .filter(Number.isFinite)
+                .reduce((newest, time) => Math.max(newest, time), -Infinity);
+            return Number.isFinite(newestTime) ? new Date(newestTime) : null;
+        }
+
         const newestTime = state.communityPosts
-            .map(entry => getDateOrNull(entry.post?.created_at)?.getTime())
+            .flatMap(entry => [
+                entry.post?.created_at,
+                ...(Array.isArray(entry.post?.replies) ? entry.post.replies.map(reply => reply?.created_at) : []),
+            ])
+            .map(value => getDateOrNull(value)?.getTime())
             .filter(Number.isFinite)
             .reduce((newest, time) => Math.max(newest, time), -Infinity);
-
-        return Number.isFinite(newestTime) ? new Date(newestTime) : null;
+        const now = Date.now();
+        return new Date(Number.isFinite(newestTime) ? Math.max(now, newestTime) : now);
     }
 
     async function loadNextCommunityResult() {
@@ -4965,6 +6978,7 @@ globalThis.CommunityReactionsExtension = (() => {
             : state.renderedCount + VIEW_PAGE_SIZE;
         const posts = state.communityPosts.slice(state.renderedCount, targetCount);
         const renderer = getCommunityRenderer();
+        state.communityReferenceDate = getCommunityReferenceDate();
         const html = posts.map(entry => renderer.renderListItem(entry, state.communityReferenceDate)).join('');
         list.insertAdjacentHTML('beforeend', html);
         state.renderedCount += posts.length;
@@ -4987,6 +7001,7 @@ globalThis.CommunityReactionsExtension = (() => {
             return;
         }
 
+        state.communityReferenceDate = getCommunityReferenceDate();
         state.viewerModal.querySelector('#crx-post-list').innerHTML = getCommunityRenderer().renderDetail(entry, state.communityReferenceDate);
     }
 
@@ -5109,13 +7124,143 @@ globalThis.CommunityReactionsExtension = (() => {
         const button = document.createElement('div');
         button.id = 'crx_wand_button';
         button.className = 'list-group-item flex-container flexGap5';
-        button.innerHTML = `
-            <div class="fa-solid fa-mobile-screen extensionsMenuExtensionButton"></div>
-            <span>휴대폰 확인하기</span>
-        `;
-        button.addEventListener('click', () => void openPhoneHome());
+        button.addEventListener('click', () => {
+            if (getStoredUiMode() === 'basic') {
+                void openBasicComposer();
+            } else {
+                void openPhoneHome();
+            }
+        });
         container.appendChild(button);
+        updateWandMenuButtonLabel();
         return true;
+    }
+
+    function updateWandMenuButtonLabel() {
+        const button = document.getElementById('crx_wand_button');
+        if (!button) {
+            return;
+        }
+        const basic = getStoredUiMode() === 'basic';
+        button.innerHTML = basic
+            ? '<div class="fa-solid fa-comments extensionsMenuExtensionButton"></div><span>커뮤니티 보기</span>'
+            : '<div class="fa-solid fa-mobile-screen extensionsMenuExtensionButton"></div><span>커뮤니티 보기</span>';
+    }
+
+    function addWidgetButton() {
+        if (document.getElementById('crx_widget_button')) {
+            void refreshWidgetButtonVisibility();
+            return;
+        }
+
+        const button = document.createElement('button');
+        button.id = 'crx_widget_button';
+        button.className = 'crx-widget-button is-hidden';
+        button.type = 'button';
+        button.setAttribute('aria-label', '모아보기 위젯');
+        button.addEventListener('click', event => {
+            event.preventDefault();
+            void toggleWidgetPopup();
+        });
+        document.body.appendChild(button);
+        void refreshWidgetButtonVisibility();
+    }
+
+    function setWidgetButtonGenerating(isGenerating) {
+        const button = document.getElementById('crx_widget_button');
+        if (!button) {
+            return;
+        }
+        button.classList.toggle('is-generating', isGenerating);
+        button.disabled = isGenerating;
+        button.innerHTML = isGenerating
+            ? '<span class="crx-widget-button-spinner" aria-hidden="true"></span>'
+            : '<i class="fa-solid fa-layer-group"></i>';
+    }
+
+    async function refreshWidgetButtonVisibility() {
+        const button = document.getElementById('crx_widget_button');
+        if (!button) {
+            return;
+        }
+
+        const context = getContextSafe();
+        const chatPk = context?.chatMetadata?.integrity;
+        if (!context?.chat?.length || !chatPk) {
+            button.classList.add('is-hidden');
+            closeWidgetPopup();
+            return;
+        }
+
+        await initializeStorage();
+        const index = await loadIndex(chatPk);
+        const enabled = Boolean(index.widget_enabled);
+        button.classList.toggle('is-hidden', !enabled);
+        if (!enabled) {
+            closeWidgetPopup();
+        }
+    }
+
+    function closeWidgetPopup() {
+        document.removeEventListener('pointerdown', handleWidgetOutsideClick, true);
+        state.widgetPopup?.remove();
+        state.widgetPopup = null;
+    }
+
+    function handleWidgetOutsideClick(event) {
+        const popup = state.widgetPopup;
+        const button = document.getElementById('crx_widget_button');
+        if (!popup || popup.contains(event.target) || button?.contains(event.target)) {
+            return;
+        }
+        closeWidgetPopup();
+    }
+
+    async function toggleWidgetPopup() {
+        if (state.widgetPopup) {
+            closeWidgetPopup();
+            return;
+        }
+        await openWidgetPopup();
+    }
+
+    async function openWidgetPopup() {
+        closeWidgetPopup();
+        const popup = document.createElement('div');
+        popup.id = 'crx_widget_popup';
+        popup.className = 'crx-widget-popup';
+        popup.innerHTML = '<div class="crx-widget-popup-body"><span class="crx-loader"></span></div>'
+            + '<button id="crx-widget-popup-close" class="crx-widget-popup-close" type="button" aria-label="닫기"><i class="fa-solid fa-xmark"></i></button>';
+        document.body.appendChild(popup);
+        state.widgetPopup = popup;
+        popup.querySelector('#crx-widget-popup-close')?.addEventListener('click', event => {
+            event.preventDefault();
+            closeWidgetPopup();
+        });
+        document.addEventListener('pointerdown', handleWidgetOutsideClick, true);
+
+        await initializeStorage();
+        await initializeTemplates();
+        await initializePrompts();
+        await initializePhone();
+
+        const context = getContextSafe();
+        if (!context?.chat?.length) {
+            if (state.widgetPopup === popup) {
+                closeWidgetPopup();
+            }
+            toastr.warning('대화 내역이 없습니다.');
+            return;
+        }
+
+        const pairs = await loadLatestCollectionPairs();
+        if (state.widgetPopup !== popup) {
+            return;
+        }
+        const body = popup.querySelector('.crx-widget-popup-body');
+        if (body) {
+            body.innerHTML = buildCollectionViewHtml(pairs, '닫기', { header: false });
+        }
     }
 
     function waitForAppReady() {
@@ -5150,11 +7295,13 @@ globalThis.CommunityReactionsExtension = (() => {
         initializeStyles();
         await waitForAppReady();
         addWandMenuButton();
+        addWidgetButton();
         try {
             await initializeStorage();
             await initializeTemplates();
             await initializePrompts();
             await initializePhone();
+            setupAutoGenerationHooks();
         } catch (error) {
             console.error(`[${MODULE_NAME}] Failed to initialize split modules. The menu button will retry on click.`, error);
         }

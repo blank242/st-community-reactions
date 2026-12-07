@@ -79,6 +79,31 @@ globalThis.CommunityReactionsTemplates = (() => {
     `;
         }
 
+        function renderBasicComposerHeader() {
+            return `
+        <div class="crx-header">
+            <div>
+                <div class="crx-eyebrow">Community Reactions</div>
+                <div class="crx-title">커뮤니티 보기</div>
+            </div>
+            <div class="crx-header-actions">
+                <button id="crx-basic-open-collection" class="crx-icon-button" type="button" aria-label="모아보기" title="모아보기"><i class="fa-solid fa-layer-group"></i></button>
+                <button id="crx-basic-open-settings" class="crx-icon-button" type="button" aria-label="설정" title="설정"><i class="fa-solid fa-gear"></i></button>
+                <button id="crx-close-composer" class="crx-icon-button" type="button" aria-label="닫기"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+        </div>
+    `;
+        }
+
+        function renderBasicComposerFooter() {
+            return `
+        <div class="crx-footer">
+            <button id="crx-open-library" class="crx-secondary-button" type="button">커뮤니티 보기</button>
+            <button id="crx-generate" class="crx-primary-button" type="button">생성하기</button>
+        </div>
+    `;
+        }
+
         function renderReactionModeSection(modeOptions) {
             return `
         <div class="crx-section">
@@ -310,6 +335,60 @@ globalThis.CommunityReactionsTemplates = (() => {
     `;
         }
 
+        function buildBasicComposerHtml(context, index = createEmptyIndex('unknown')) {
+            const range = getDefaultRange(context);
+            const options = getComposerOptions(context, index);
+
+            return `
+        <div class="crx-popup">
+            ${renderBasicComposerHeader()}
+            <div class="crx-sheet">
+                ${renderReactionModeSection(options.modeOptions)}
+                ${renderCommunityPickerSections(options)}
+                ${renderCommunityEditForms(options)}
+                ${renderMessageRangeSection(range)}
+                ${renderGenerationOptionsSection(options)}
+                ${renderPostCountSection()}
+                ${renderComposerCheckOptions()}
+                ${renderCustomPromptSection()}
+            </div>
+            ${renderBasicComposerFooter()}
+        </div>
+    `;
+        }
+
+        function buildBasicViewerHtml(result, index) {
+            const communityOptions = getCommunityOptions(index, state.activeAppKey).map(option => {
+                return `<option value="${escapeHtml(option.key)}" ${option.key === state.activeViewKey ? 'selected' : ''}>${escapeHtml(option.label)}</option>`;
+            }).join('');
+            const site = getViewLabel(index, state.activeViewKey) || SITE_PRESETS[state.activeCommunity]?.label || state.activeCommunity;
+            const canWritePost = ['daumCafe', 'everytime'].includes(state.activeCommunity);
+
+            return `
+        <div class="crx-popup crx-viewer">
+            <div class="crx-header crx-app-header crx-app-header-${escapeHtml(state.activeCommunity)}">
+                <button id="crx-basic-viewer-back" class="crx-icon-button crx-back-home-button" type="button" aria-label="뒤로가기"><i class="fa-solid fa-chevron-left"></i></button>
+                <div class="crx-viewer-heading">
+                    <div class="crx-eyebrow">${escapeHtml(site)}</div>
+                    <select id="crx-community-select" class="crx-title-select" aria-label="커뮤니티 선택">${communityOptions}</select>
+                </div>
+                <div class="crx-header-actions">
+                    ${renderAppHeaderDecorativeIcon(state.activeCommunity)}
+                    <button id="crx-header-more" class="crx-icon-button" type="button" aria-label="더보기"><i class="fa-solid fa-bars"></i></button>
+                </div>
+            </div>
+            <div class="crx-viewer-tools">
+                <div class="crx-delete-actions">
+                    <button id="crx-delete-selected-posts" class="crx-tool-button" type="button"><i class="fa-solid fa-trash"></i><span>선택 삭제</span></button>
+                    <button id="crx-delete-category" class="crx-tool-button crx-danger" type="button"><i class="fa-solid fa-folder-minus"></i><span>전체 삭제</span></button>
+                </div>
+            </div>
+            <div id="crx-post-list" class="crx-post-list"></div>
+            ${canWritePost ? '<button class="crx-icon-button crx-write" type="button" aria-label="글쓰기"><i class="fa-solid fa-pencil"></i></button>' : ''}
+        </div>
+    `;
+        }
+
         function buildViewerFrameHtml(result, index) {
             const activeApp = APP_PRESETS[state.activeAppKey] || null;
             const optionList = getCommunityOptions(index, state.activeAppKey);
@@ -319,16 +398,20 @@ globalThis.CommunityReactionsTemplates = (() => {
             }).join('') : `<option value="">${escapeHtml(activeApp?.label || '커뮤니티')}</option>`;
             const site = getViewLabel(index, state.activeViewKey) || activeApp?.label || SITE_PRESETS[state.activeCommunity]?.label || state.activeCommunity;
             const emptyState = hasOptions ? '' : '<div class="crx-empty-app">저장된 반응이 없습니다.</div>';
+            const canWritePost = hasOptions && ['daumCafe', 'everytime'].includes(state.activeCommunity);
 
             return `
         <div class="crx-phone-community-viewer crx-viewer">
-            <div class="crx-header">
+            <div class="crx-header crx-app-header crx-app-header-${escapeHtml(state.activeCommunity)}">
                 <button id="crx-back-phone-home" class="crx-icon-button crx-back-home-button" type="button" aria-label="휴대폰 홈으로"><i class="fa-solid fa-chevron-left"></i></button>
                 <div class="crx-viewer-heading">
                     <div class="crx-eyebrow">${escapeHtml(site)}</div>
                     <select id="crx-community-select" class="crx-title-select" aria-label="커뮤니티 선택"${hasOptions ? '' : ' disabled'}>${communityOptions}</select>
                 </div>
-                <button id="crx-toggle-delete-mode" class="crx-icon-button crx-delete-mode-button" type="button" aria-label="삭제모드" aria-pressed="false"${hasOptions ? '' : ' disabled'}><i class="fa-solid fa-trash"></i></button>
+                <div class="crx-header-actions">
+                    ${renderAppHeaderDecorativeIcon(state.activeCommunity)}
+                    <button id="crx-header-more" class="crx-icon-button" type="button" aria-label="더보기"${hasOptions ? '' : ' disabled'}><i class="fa-solid fa-bars"></i></button>
+                </div>
             </div>
             <div class="crx-viewer-tools">
                 <div class="crx-delete-actions">
@@ -337,6 +420,7 @@ globalThis.CommunityReactionsTemplates = (() => {
                 </div>
             </div>
             <div id="crx-post-list" class="crx-post-list">${emptyState}</div>
+            ${canWritePost ? '<button class="crx-icon-button crx-write" type="button" aria-label="글쓰기"><i class="fa-solid fa-pencil"></i></button>' : ''}
         </div>
     `;
         }
@@ -464,16 +548,30 @@ globalThis.CommunityReactionsTemplates = (() => {
     `;
         }
 
-        function renderBoardPostEditorSection(item, result) {
+        function renderBoardPostEditorSection(item, result, targetType = 'post') {
+            if (targetType === 'reply') {
+                return `
+        <div class="crx-section">
+            <label class="crx-field-wrap">
+                <span class="crx-label">작성 시간</span>
+                <input id="crx-edit-created-at" class="crx-field" type="text" value="${escapeHtml(item?.created_at || '')}">
+            </label>
+            ${renderPostEditorContentFields(item, result, 'crx-edit')}
+        </div>
+    `;
+            }
+
             const replyCount = Number.isFinite(Number(item?.replies_count))
                 ? Number(item.replies_count)
                 : Array.isArray(item?.replies) ? item.replies.length : 0;
-            return `
-        <div class="crx-section">
+            const categoryField = result?.generation?.site === 'daumCafe' ? '' : `
             <label class="crx-field-wrap">
                 <span class="crx-label">게시판</span>
                 <input id="crx-edit-category" class="crx-field" type="text" value="${escapeHtml(item?.category || '')}">
-            </label>
+            </label>`;
+            return `
+        <div class="crx-section">
+            ${categoryField}
             <label class="crx-field-wrap">
                 <span class="crx-label">제목</span>
                 <input id="crx-edit-title" class="crx-field" type="text" value="${escapeHtml(item?.title || '')}">
@@ -594,13 +692,55 @@ globalThis.CommunityReactionsTemplates = (() => {
     `;
         }
 
+        function buildPostWriteHtml() {
+            return `
+        <div class="crx-popup crx-post-editor crx-post-write">
+            <div class="crx-sheet">
+                <div class="crx-section">
+                    <label class="crx-field-wrap">
+                        <span class="crx-label">제목</span>
+                        <input id="crx-write-post-title" class="crx-field" type="text" placeholder="제목을 입력하세요">
+                    </label>
+                    <label class="crx-field-wrap">
+                        <span class="crx-label">내용</span>
+                        <textarea id="crx-write-post-content" class="crx-field crx-textarea" placeholder="내용을 입력하세요"></textarea>
+                    </label>
+                </div>
+            </div>
+            <div class="crx-footer">
+                <button id="crx-cancel-post-write" class="crx-secondary-button" type="button">취소</button>
+                <button id="crx-submit-post-write" class="crx-primary-button" type="button">작성하기</button>
+            </div>
+        </div>
+    `;
+        }
+
+        function buildCommentWriteHtml() {
+            return `
+        <div class="crx-popup crx-post-editor crx-comment-write">
+            <div class="crx-sheet">
+                <div class="crx-section">
+                    <label class="crx-field-wrap">
+                        <span class="crx-label">댓글 내용</span>
+                        <textarea id="crx-write-comment-content" class="crx-field crx-textarea" placeholder="댓글을 입력하세요"></textarea>
+                    </label>
+                </div>
+            </div>
+            <div class="crx-footer">
+                <button id="crx-cancel-comment-write" class="crx-secondary-button" type="button">취소</button>
+                <button id="crx-submit-comment-write" class="crx-primary-button" type="button">작성하기</button>
+            </div>
+        </div>
+    `;
+        }
+
         function buildPostEditorHtml(item, result, options = {}) {
             const site = result?.generation?.site || '';
             const isBoard = site === 'daumCafe' || site === 'everytime';
             const body = site === 'webNovelReview'
                 ? renderWebNovelPostEditorSection(item, result)
                 : isBoard
-                    ? renderBoardPostEditorSection(item, result)
+                    ? renderBoardPostEditorSection(item, result, options.targetType)
                     : `${renderTwitterPostEditorSection(item, result)}${options.targetType === 'reply' ? '' : renderQuotedPostEditorSection(item?.quoted_post, result)}`;
             return `
         <div class="crx-popup crx-post-editor">
@@ -736,6 +876,16 @@ globalThis.CommunityReactionsTemplates = (() => {
             return post.category;
         }
 
+        function renderAppHeaderDecorativeIcon(site) {
+            if (site === 'daumCafe') {
+                return '<i class="fa-regular fa-bookmark" aria-hidden="true"></i>';
+            }
+            if (site === 'everytime') {
+                return '<i class="fa-regular fa-bell-slash" aria-hidden="true"></i>';
+            }
+            return '';
+        }
+
         function formatDaumNumber(value) {
             const number = Number(value || 0);
             if (!Number.isFinite(number) || number <= 0) {
@@ -763,26 +913,41 @@ globalThis.CommunityReactionsTemplates = (() => {
         && a.getDate() === b.getDate();
         }
 
+        function isSameLocalYear(a, b) {
+            return a.getFullYear() === b.getFullYear();
+        }
+
         function pad2(value) {
             return String(value).padStart(2, '0');
         }
 
-        function getResultDateValues(result) {
+        function getResultDateValues(result, includeReplies = false) {
             const posts = Array.isArray(result?.posts) ? result.posts : [];
-            return posts.map(post => post?.created_at);
+            if (!includeReplies) {
+                return posts.map(post => post?.created_at);
+            }
+            return posts.flatMap(post => [post?.created_at, ...(Array.isArray(post?.replies) ? post.replies.map(reply => reply?.created_at) : [])]);
         }
 
         function getResultReferenceDate(result) {
-            if (result?.generation?.reaction_mode !== 'npc') {
-                return new Date();
+            if (result?.generation?.reaction_mode === 'npc') {
+                const cachedMs = getDateOrNull(result?.now)?.getTime();
+                if (Number.isFinite(cachedMs)) {
+                    return new Date(cachedMs);
+                }
+                const newestTime = getResultDateValues(result)
+                    .map(value => getDateOrNull(value)?.getTime())
+                    .filter(Number.isFinite)
+                    .reduce((newest, time) => Math.max(newest, time), -Infinity);
+                return Number.isFinite(newestTime) ? new Date(newestTime) : new Date();
             }
 
-            const newestTime = getResultDateValues(result)
+            const newestTime = getResultDateValues(result, true)
                 .map(value => getDateOrNull(value)?.getTime())
                 .filter(Number.isFinite)
                 .reduce((newest, time) => Math.max(newest, time), -Infinity);
-
-            return Number.isFinite(newestTime) ? new Date(newestTime) : new Date();
+            const now = Date.now();
+            return new Date(Number.isFinite(newestTime) ? Math.max(now, newestTime) : now);
         }
 
         function formatTwitterDate(value, referenceDate = new Date()) {
@@ -825,6 +990,9 @@ globalThis.CommunityReactionsTemplates = (() => {
             if (isSameLocalDay(date, now)) {
                 return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
             }
+            if (isSameLocalYear(date, now)) {
+                return `${date.getMonth() + 1}월 ${date.getDate()}일`;
+            }
 
             return `${date.getFullYear()}년 ${date.getMonth() + 1}월 ${date.getDate()}일`;
         }
@@ -838,6 +1006,9 @@ globalThis.CommunityReactionsTemplates = (() => {
             const now = referenceDate instanceof Date && !Number.isNaN(referenceDate.getTime()) ? referenceDate : new Date();
             if (isSameLocalDay(date, now)) {
                 return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+            }
+            if (isSameLocalYear(date, now)) {
+                return `${pad2(date.getMonth() + 1)}월 ${pad2(date.getDate())}일 ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
             }
 
             return `${date.getFullYear()}년 ${pad2(date.getMonth() + 1)}월 ${pad2(date.getDate())}일 ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
@@ -892,7 +1063,7 @@ globalThis.CommunityReactionsTemplates = (() => {
                     <span>${escapeHtml(reviewerId)}</span>
                 </div>
                 <div class="crx-webnovel-actions">
-                    <button class="crx-webnovel-comment-toggle" type="button" aria-expanded="false" aria-controls="${escapeHtml(repliesId)}">댓글 ${formatDaumNumber(commentCount)}</button>
+                    <button class="crx-webnovel-comment-toggle" type="button" aria-expanded="false" aria-controls="${escapeHtml(repliesId)}"${commentCount ? '' : ' disabled'}>댓글 ${formatDaumNumber(commentCount)}</button>
                     <span id="crx-webnovel-edit"><i class="fa-regular fa-thumbs-up" aria-hidden="true"></i> ${formatDaumNumber(post.likes)}</span>
                 </div>
             </div>
@@ -1054,7 +1225,8 @@ globalThis.CommunityReactionsTemplates = (() => {
 
         function renderDaumPost(post, result, postKey = getPostKey(result.id, post.id), referenceDate = getResultReferenceDate(result)) {
             const { translated, original } = getPostTextPair(post, result);
-            const replies = post.replies.map(reply => renderDaumReply(reply, result, referenceDate)).join('');
+            const postIsUser = Boolean(post.is_user);
+            const replies = post.replies.map(reply => renderDaumReply(reply, result, postKey, postIsUser, referenceDate)).join('');
             const commentCount = getPostReplyCount(post);
             const author = getDaumAuthor(post.author);
             const createdAtLabel = formatDaumDetailDate(post.created_at, referenceDate);
@@ -1062,14 +1234,6 @@ globalThis.CommunityReactionsTemplates = (() => {
             return `
         <article class="crx-post crx-daum-post" data-post-key="${escapeHtml(postKey)}">
             <div class="crx-daum-card">
-                <div class="crx-daum-appbar">
-                    <button class="crx-daum-back" type="button" aria-label="목록으로 돌아가기"><i class="fa-solid fa-chevron-left"></i></button>
-                    <div class="crx-daum-appbar-title">${escapeHtml(getDaumCategory(post))}</div>
-                    <div class="crx-daum-appbar-actions" aria-hidden="true">
-                        <i class="fa-regular fa-bookmark"></i>
-                        <i class="fa-solid fa-bars" id="crx-daum-edit"></i>
-                    </div>
-                </div>
                 <div class="crx-daum-top">
                     <div class="crx-daum-heading">${escapeHtml(getDaumTitle(post))}</div>
                     <div class="crx-daum-meta-row">
@@ -1098,25 +1262,27 @@ globalThis.CommunityReactionsTemplates = (() => {
                     <div class="crx-daum-replies">${replies || '<div class="crx-daum-empty-comment">댓글이 없습니다.</div>'}</div>
                 </div>
                 <div class="crx-daum-return-row">
-                    <button class="crx-daum-return-to-list" type="button">목록으로</button>
+                    <button class="crx-comment-write" type="button" data-post-key="${escapeHtml(postKey)}">댓글쓰기</button>
                 </div>
             </div>
         </article>
     `;
         }
 
-        function renderDaumReply(reply, result, referenceDate = getResultReferenceDate(result)) {
+        function renderDaumReply(reply, result, postKey, postIsUser = false, referenceDate = getResultReferenceDate(result)) {
             const { translated, original } = getReplyTextPair(reply, result);
             const author = getDaumAuthor(reply.author);
             const createdAtLabel = formatDaumDetailDate(reply.created_at, referenceDate);
+            const isAuthorComment = postIsUser && Boolean(reply.is_user);
             return `
-        <div class="crx-daum-reply ${reply.is_reply ? 'is-reply' : ''}">
+        <div class="crx-daum-reply ${reply.is_reply ? 'is-reply' : ''}" data-post-key="${escapeHtml(postKey)}" data-reply-id="${escapeHtml(reply.id)}">
             ${reply.is_reply ? '<span class="crx-daum-reply-mark">ㄴ</span>' : ''}
             <div class="crx-daum-reply-head">
                 <div>
                     <span class="crx-daum-reply-author">${escapeHtml(author)}</span>
+                    ${isAuthorComment ? '<span class="crx-daum-author-badge">작성자</span>' : ''}
                 </div>
-                <span class="crx-daum-reply-menu" aria-hidden="true"><i class="fa-solid fa-ellipsis-vertical"></i></span>
+                <span class="crx-daum-reply-menu" aria-label="댓글 메뉴"><i class="fa-solid fa-ellipsis-vertical"></i></span>
             </div>
             <div class="crx-daum-reply-time">${escapeHtml(createdAtLabel)}</div>
             <div class="crx-content crx-translated">${escapeHtml(translated)}</div>
@@ -1158,24 +1324,14 @@ globalThis.CommunityReactionsTemplates = (() => {
 
         function renderEverytimePost(post, result, postKey = getPostKey(result.id, post.id), referenceDate = getResultReferenceDate(result)) {
             const { translated, original } = getPostTextPair(post, result);
-            const replies = post.replies.map((reply, index) => renderEverytimeReply(reply, result, index + 1, referenceDate)).join('');
+            const postIsUser = Boolean(post.is_user);
+            const replies = post.replies.map((reply, index) => renderEverytimeReply(reply, result, index + 1, postKey, postIsUser, referenceDate)).join('');
             const commentCount = getPostReplyCount(post);
             const createdAtLabel = formatEverytimeDetailDate(post.created_at);
 
             return `
         <article class="crx-post crx-everytime-post" data-post-key="${escapeHtml(postKey)}">
             <div class="crx-everytime-card">
-                <div class="crx-everytime-appbar">
-                    <button class="crx-daum-back crx-everytime-back" type="button" aria-label="목록으로 돌아가기"><i class="fa-solid fa-chevron-left"></i></button>
-                    <div class="crx-everytime-appbar-title">
-                        <strong>${escapeHtml(getDaumCategory(post) || '자유게시판')}</strong>
-                        <span></span>
-                    </div>
-                    <div class="crx-everytime-appbar-actions" aria-hidden="true">
-                        <i class="fa-regular fa-bell-slash"></i>
-                        <i class="fa-solid fa-ellipsis-vertical" id="crx-everytime-edit"></i>
-                    </div>
-                </div>
                 <div class="crx-everytime-article">
                     <div class="crx-everytime-author-row">
                         <span class="crx-everytime-avatar" aria-hidden="true"></span>
@@ -1199,29 +1355,30 @@ globalThis.CommunityReactionsTemplates = (() => {
                     </div>
                 </div>
                 <div class="crx-everytime-replies">${replies || '<div class="crx-everytime-empty-comment">댓글이 없습니다.</div>'}</div>
-                <div class="crx-everytime-comment-input" aria-hidden="true">
+                <div class="crx-everytime-comment-input" data-post-key="${escapeHtml(postKey)}">
                     <span><i class="fa-regular fa-square-check"></i> 익명</span>
-                    <span>댓글을 입력하세요.</span>
-                    <i class="fa-regular fa-paper-plane"></i>
+                    <input class="crx-everytime-comment-field" type="text" placeholder="댓글을 입력하세요.">
+                    <button class="crx-everytime-comment-submit" type="button" aria-label="댓글 작성"><i class="fa-regular fa-paper-plane"></i></button>
                 </div>
             </div>
         </article>
     `;
         }
 
-        function renderEverytimeReply(reply, result, index, referenceDate = getResultReferenceDate(result)) {
+        function renderEverytimeReply(reply, result, index, postKey, postIsUser = false, referenceDate = getResultReferenceDate(result)) {
             const { translated, original } = getReplyTextPair(reply, result);
-            const author = reply.is_reply ? getEverytimeAnonymousName(reply.author, index) : getEverytimeAnonymousName(reply.author, index);
+            const isAuthorComment = postIsUser && Boolean(reply.is_user);
+            const author = isAuthorComment ? '익명(글쓴이)' : getEverytimeAnonymousName(reply.author, index);
             const createdAtLabel = formatEverytimeDetailDate(reply.created_at);
 
             return `
-        <div class="crx-everytime-reply ${reply.is_reply ? 'is-reply' : ''}">
+        <div class="crx-everytime-reply ${reply.is_reply ? 'is-reply' : ''}" data-post-key="${escapeHtml(postKey)}" data-reply-id="${escapeHtml(reply.id)}">
             ${reply.is_reply ? '<span class="crx-everytime-reply-mark">ㄴ</span>' : ''}
             <span class="crx-everytime-avatar crx-everytime-reply-avatar" aria-hidden="true"></span>
             <div class="crx-everytime-reply-body">
                 <div class="crx-everytime-reply-top">
-                    <span class="crx-everytime-reply-author">${escapeHtml(author)}</span>
-                    <span class="crx-everytime-reply-actions" aria-hidden="true"><i class="fa-regular fa-comment"></i><span></span><i class="fa-regular fa-thumbs-up"></i><span></span><i class="fa-solid fa-ellipsis-vertical"></i></span>
+                    <span class="crx-everytime-reply-author${isAuthorComment ? ' is-author' : ''}">${escapeHtml(author)}</span>
+                    <span class="crx-everytime-reply-actions">${reply.is_reply ? '' : '<button class="crx-everytime-reply-comment" type="button" aria-label="답댓글"><i class="fa-regular fa-comment"></i></button>'}<i class="fa-regular fa-thumbs-up" aria-hidden="true"></i><button class="crx-everytime-reply-more" type="button" aria-label="더보기"><i class="fa-solid fa-ellipsis-vertical"></i></button></span>
                 </div>
                 <div class="crx-content crx-everytime-reply-content crx-translated">${escapeHtml(translated)}</div>
                 ${renderOriginalContent(original, 'crx-content crx-everytime-reply-content crx-original')}
@@ -1238,9 +1395,13 @@ globalThis.CommunityReactionsTemplates = (() => {
         return {
             buildCommunityPhoneViewerHtml,
             buildPhoneComposerHtml,
+            buildBasicComposerHtml,
+            buildBasicViewerHtml,
             buildGoogleResultEditorHtml,
             buildPaymentTransactionEditorHtml,
             buildPostEditorHtml,
+            buildPostWriteHtml,
+            buildCommentWriteHtml,
             renderDaumListItem,
             renderDaumPost,
             renderEverytimeListItem,

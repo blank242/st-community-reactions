@@ -109,6 +109,8 @@ globalThis.CommunityReactionsPhone = (() => {
             const needsTranslation = countryLanguage
                 ? countryLanguage !== input.output_language
                 : Boolean(countryContext.isCustom && countryLabel);
+            const originalLanguage = input.site_country_language_label || countryContext.languageLabel || input.output_language;
+            const phoneOwnerName = String(input.character_name || '{{char}}').trim() || '{{char}}';
             const supplementalRule = supplementalContext
                 ? `
 Additional context selected by the user:
@@ -130,9 +132,11 @@ Follow it when it does not conflict with the JSON schema.`
                 selectedCountryLabel,
                 languageLabel,
                 needsTranslation,
+                originalLanguage,
+                phoneOwnerName,
                 supplementalRule,
                 customPromptRule,
-                homePromptRule: home.buildPromptRule(input, { countryLabel, countryContext, languageLabel }),
+                homePromptRule: home.buildPromptRule(input, { countryLabel, countryContext, languageLabel, phoneOwnerName }),
                 transcript,
             };
         }
@@ -158,9 +162,9 @@ Follow it when it does not conflict with the JSON schema.`
 
         function buildPhoneViewerHtml(viewState) {
             const apps = Array.isArray(viewState?.apps) ? viewState.apps : [];
-            const renderApps = applyPhoneNotificationBadge(
+            const renderApps = applyPhoneNotificationBadges(
                 home.getRenderableApps(apps, createStaticPhoneAppData),
-                normalizePhoneNotificationBadge(viewState?.notificationBadge),
+                normalizePhoneNotificationBadges(viewState?.notificationBadges),
             );
             const activeAppId = viewState?.activeAppId || renderApps[0]?.app_id || 'googleSearch';
             const clock = formatPhoneStatusTime(new Date());
@@ -189,25 +193,31 @@ Follow it when it does not conflict with the JSON schema.`
             return `${date.getHours()}:${String(date.getMinutes()).padStart(2, '0')}`;
         }
 
-        function normalizePhoneNotificationBadge(value) {
-            const count = Math.floor(Number(value?.count || 0));
-            const appId = String(value?.appId || '').trim();
-            if (!appId || !Number.isFinite(count) || count <= 0) {
-                return null;
-            }
-            return {
-                appId,
-                count,
-                bankTheme: String(value?.bankTheme || '').trim(),
-            };
+        function normalizePhoneNotificationBadges(value) {
+            const list = Array.isArray(value) ? value : (value ? [value] : []);
+            return list
+                .map(item => {
+                    const count = Math.floor(Number(item?.count || 0));
+                    const appId = String(item?.appId || '').trim();
+                    if (!appId || !Number.isFinite(count) || count <= 0) {
+                        return null;
+                    }
+                    return {
+                        appId,
+                        count,
+                        bankTheme: String(item?.bankTheme || '').trim(),
+                    };
+                })
+                .filter(Boolean);
         }
 
-        function applyPhoneNotificationBadge(apps, badge) {
-            if (!badge) {
+        function applyPhoneNotificationBadges(apps, badges) {
+            if (!Array.isArray(badges) || !badges.length) {
                 return apps;
             }
             return apps.map(app => {
-                if (app?.app_id !== badge.appId) {
+                const badge = badges.find(item => item.appId === app?.app_id);
+                if (!badge) {
                     return app;
                 }
                 const next = {
@@ -302,6 +312,14 @@ Follow it when it does not conflict with the JSON schema.`
             return getAppModule('paymentHistory', false)?.renderPaymentTransactionBatch(transactions, showWonUnit, bankTheme) || '';
         }
 
+        function renderGoogleSearchResultsPage(search) {
+            return getAppModule('googleSearch', false)?.renderResultsPage(search, true) || '';
+        }
+
+        function renderPaymentBankScreen(payment) {
+            return getAppModule('paymentHistory', false)?.renderBankScreen(payment, true) || '';
+        }
+
         function hasPhoneAppContent(app) {
             const appModule = getAppModule(app?.app_id, false);
             return Boolean(appModule?.hasContent?.(app));
@@ -348,6 +366,8 @@ Follow it when it does not conflict with the JSON schema.`
             mergePhoneResults,
             mergePhoneSearches,
             normalizePhonePayload,
+            renderGoogleSearchResultsPage,
+            renderPaymentBankScreen,
             renderPaymentTransactionBatch,
         };
     }

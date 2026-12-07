@@ -13,6 +13,7 @@
             escapeHtml,
             getPhoneAppPreset,
             getPhoneResultTime,
+            LANGUAGE_PRESETS,
             normalizeHome,
             normalizeUrl,
             sanitizeId,
@@ -31,11 +32,31 @@
                 app,
                 countryLabel,
                 languageLabel,
+                originalLanguage,
+                needsTranslation,
+                phoneOwnerName,
                 supplementalRule,
                 customPromptRule,
                 homePromptRule,
                 transcript,
             } = context;
+
+            const languageRule = needsTranslation
+                ? `- For every result, write "original" with "title" and "snippet" in "${originalLanguage}" (the character's own language) and "translation" with "title" and "snippet" in "${languageLabel}". Keep "url" as a single plain string, not an object.`
+                : `- Write "title" and "snippet" as plain strings in "${languageLabel}" only. Do not create "original" or "translation" objects.`;
+            const resultShape = needsTranslation
+                ? `{
+          "id": "result_001_001",
+          "url": "https://example.com/path",
+          "original": { "language": "${originalLanguage}", "title": "original search result title", "snippet": "original search result snippet" },
+          "translation": { "language": "${languageLabel}", "title": "translated search result title", "snippet": "translated search result snippet" }
+        }`
+                : `{
+          "id": "result_001_001",
+          "url": "https://example.com/path",
+          "title": "search result title",
+          "snippet": "search result snippet"
+        }`;
 
             return `
 You generate an in-universe iPhone application snapshot for a fictional character.
@@ -52,12 +73,15 @@ ${supplementalRule}
 ${homePromptRule}
 
 Google search history rules:
+- Generate ${phoneOwnerName}'s own Google search history; other people in the excerpt, including {{user}}, are context or search subjects only.
 - Generate search queries that this character could realistically have typed on their phone based on the selected excerpt and surrounding context.
 - A query can reveal private worries, practical needs, suspicions, health concerns, money concerns, relationship concerns, or mundane curiosity.
 - Keep each query short enough to look like a real mobile Google search history item.
 - For each query, generate 5 to 7 realistic Google search results.
 - Search result titles, URLs, and snippets must feel like actual web results for the character's nationality and context.
-- Do not include community posts, tweets, comments, reactions, markdown, icons, emoji, HTML, or CSS.
+- Mix real source types naturally: official sites, news/magazine articles, personal blogs, reviews, and Reddit/forum/Q&A threads when they fit the query. Do not make every result an official or editorial source.
+${languageRule}
+- Do not include markdown, icons, emoji, HTML, or CSS.
 
 Rules:
 - Return raw valid JSON only. Start with "{" and end with "}". Do not wrap the JSON in markdown code fences.
@@ -83,12 +107,7 @@ Rules:
       "id": "search_001",
       "query": "mobile search query",
       "results": [
-        {
-          "id": "result_001_001",
-          "title": "search result title",
-          "url": "https://example.com/path",
-          "snippet": "search result snippet"
-        }
+        ${resultShape}
       ]
     }
   ]
@@ -144,16 +163,36 @@ Rules:
             };
         }
 
+        function normalizeGoogleResultText(source, field, altFields = []) {
+            if (!source || typeof source !== 'object') {
+                return '';
+            }
+            for (const key of [field, ...altFields]) {
+                const value = String(source[key] || '').trim();
+                if (value) {
+                    return value;
+                }
+            }
+            return '';
+        }
+
         function normalizeGoogleResult(result, searchId, index, query) {
             if (!result || typeof result !== 'object') {
                 return null;
             }
 
-            const title = String(result.title || result.name || '').trim();
-            const snippet = String(result.snippet || result.description || result.content || '').trim();
+            const translationSource = (result.translation && typeof result.translation === 'object') ? result.translation : result;
+            const title = normalizeGoogleResultText(translationSource, 'title', ['name']);
+            const snippet = normalizeGoogleResultText(translationSource, 'snippet', ['description', 'content']);
             if (!title || !snippet) {
                 return null;
             }
+
+            const originalSource = (result.original && typeof result.original === 'object') ? result.original : null;
+            const originalTitle = normalizeGoogleResultText(originalSource, 'title', ['name']);
+            const originalSnippet = normalizeGoogleResultText(originalSource, 'snippet', ['description', 'content']);
+            const hasOriginal = Boolean(originalSource) && (originalTitle || originalSnippet)
+                && (originalTitle !== title || originalSnippet !== snippet);
 
             const fallbackUrl = `https://www.google.com/search?q=${encodeURIComponent(query)}`;
             return {
@@ -161,6 +200,11 @@ Rules:
                 title,
                 url: normalizeUrl(result.url || result.link || fallbackUrl),
                 snippet,
+                original: hasOriginal ? {
+                    language: String(originalSource.language || '').trim(),
+                    title: originalTitle || title,
+                    snippet: originalSnippet || snippet,
+                } : null,
             };
         }
 
@@ -232,6 +276,10 @@ Rules:
     `;
         }
 
+        function getGoogleOriginalLanguageLabel(language) {
+            return LANGUAGE_PRESETS[language] || language || '원문';
+        }
+
         function renderGoogleResult(result, search = {}, resultIndex = 0) {
             const host = getDisplayHost(result.url);
             const sourceResultId = result._source_result_id || search._source_result_id || '';
@@ -239,13 +287,24 @@ Rules:
             const sourceSearchIndex = result._source_search_index ?? search._source_search_index ?? '';
             const sourceGoogleResultId = result._source_google_result_id || result.id || '';
             const sourceGoogleResultIndex = result._source_google_result_index ?? resultIndex;
+            const original = result.original;
+            const translationBar = original ? `
+            <div class="crx-translation-bar crx-phone-google-translation-bar">
+                <span>원문 언어 ${escapeHtml(getGoogleOriginalLanguageLabel(original.language))}</span>
+                <button class="crx-translation-toggle" type="button">원본 보기</button>
+            </div>` : '';
+            const originalContent = original ? `
+            <span class="crx-phone-google-result-title crx-original">${escapeHtml(original.title)}</span>
+            <span class="crx-phone-google-result-snippet crx-original">${escapeHtml(original.snippet)}</span>` : '';
             return `
-        <div class="crx-phone-google-result" rel="noreferrer" data-source-result-id="${escapeHtml(sourceResultId)}" data-search-id="${escapeHtml(sourceSearchId)}" data-google-result-id="${escapeHtml(sourceGoogleResultId)}" data-search-index="${escapeHtml(sourceSearchIndex)}" data-google-result-index="${escapeHtml(sourceGoogleResultIndex)}">
+        <div class="crx-phone-google-result crx-post" rel="noreferrer" data-source-result-id="${escapeHtml(sourceResultId)}" data-search-id="${escapeHtml(sourceSearchId)}" data-google-result-id="${escapeHtml(sourceGoogleResultId)}" data-search-index="${escapeHtml(sourceSearchIndex)}" data-google-result-index="${escapeHtml(sourceGoogleResultIndex)}">
             <label class="crx-phone-google-result-check"><input type="checkbox" data-source-result-id="${escapeHtml(sourceResultId)}" data-search-id="${escapeHtml(sourceSearchId)}" data-google-result-id="${escapeHtml(sourceGoogleResultId)}" data-search-index="${escapeHtml(sourceSearchIndex)}" data-google-result-index="${escapeHtml(sourceGoogleResultIndex)}" aria-label="${escapeHtml(GOOGLE_RESULT_SELECT_ARIA_LABEL)}"></label>
             <button class="crx-phone-google-result-edit" type="button" data-source-result-id="${escapeHtml(sourceResultId)}" data-search-id="${escapeHtml(sourceSearchId)}" data-google-result-id="${escapeHtml(sourceGoogleResultId)}" data-search-index="${escapeHtml(sourceSearchIndex)}" data-google-result-index="${escapeHtml(sourceGoogleResultIndex)}" aria-label="${escapeHtml(GOOGLE_RESULT_EDIT_ARIA_LABEL)}"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></button>
             <span class="crx-phone-google-result-host">${escapeHtml(host)}</span>
-            <span class="crx-phone-google-result-title">${escapeHtml(result.title)}</span>
-            <span class="crx-phone-google-result-snippet">${escapeHtml(result.snippet)}</span>
+            ${translationBar}
+            <span class="crx-phone-google-result-title crx-translated">${escapeHtml(result.title)}</span>
+            <span class="crx-phone-google-result-snippet crx-translated">${escapeHtml(result.snippet)}</span>
+            ${originalContent}
         </div>
     `;
         }
@@ -371,6 +430,7 @@ Rules:
             normalizePayload(parsed, input) {
                 return normalizeGooglePayload(parsed, input, getPhoneAppPreset(input.phone_app_id || input.site || 'googleSearch'));
             },
+            renderResultsPage: renderGoogleResultsPage,
             renderApp: renderGoogleSearchApp,
             renderHomeIcon,
         };
