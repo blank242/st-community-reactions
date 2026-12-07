@@ -1082,7 +1082,7 @@ globalThis.CommunityReactionsTemplates = (() => {
             return `
         <div class="crx-webnovel-reply">
             <div class="crx-webnovel-reply-line">
-                <span class="crx-webnovel-reply-mark">ㄴ</span>
+                <span class="crx-webnovel-reply-mark"></span>
                 <div class="crx-content crx-webnovel-reply-content crx-translated">${escapeHtml(translated)}</div>
             </div>
             ${renderOriginalContent(original)}
@@ -1276,7 +1276,7 @@ globalThis.CommunityReactionsTemplates = (() => {
             const isAuthorComment = postIsUser && Boolean(reply.is_user);
             return `
         <div class="crx-daum-reply ${reply.is_reply ? 'is-reply' : ''}" data-post-key="${escapeHtml(postKey)}" data-reply-id="${escapeHtml(reply.id)}">
-            ${reply.is_reply ? '<span class="crx-daum-reply-mark">ㄴ</span>' : ''}
+            ${reply.is_reply ? '<span class="crx-daum-reply-mark"></span>' : ''}
             <div class="crx-daum-reply-head">
                 <div>
                     <span class="crx-daum-reply-author">${escapeHtml(author)}</span>
