@@ -1703,7 +1703,7 @@
     background: #ffffff;
 }
 
-.crx-everytime-reply:has(+ .is-reply) {
+.crx-everytime-reply:has(+ .is-reply, + .reply-comment) {
     border-bottom: 0;
 }
 
@@ -1845,6 +1845,10 @@
     background: #f4f4f4;
     color: #a0a0a0;
     font-size: 0.78rem;
+
+    &.reply-comment {
+        margin: 0 18px 12px;
+    }
 }
 
 .crx-everytime-comment-input span:first-child {
@@ -1876,6 +1880,45 @@
     cursor: pointer;
     color: #b42a27;
     font-size: 0.94rem;
+}
+
+.crx-daum-comment-input {
+    position: absolute;
+    bottom: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 0 4px 0 10px;
+    height: 38px;
+    background: #ffffff;
+    color: #a0a0a0;
+    font-size: 0.78rem;
+    border-top: 1px solid #eeeeee;
+}
+
+.crx-daum-comment-field {
+    flex: 1 1 auto;
+    border: none;
+    background: transparent;
+    outline: none;
+    padding: 0;
+    color: #353535;
+    font-size: 0.78rem;
+    font-family: inherit;
+}
+
+.crx-daum-comment-submit {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid;
+    border-radius: 8px;
+    background: transparent;
+    padding: 4px 8px;
+    cursor: pointer;
+    color: #b42a27;
+    font-size: 0.78rem;
 }
 
 .crx-webnovel-review {

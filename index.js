@@ -25,7 +25,7 @@ globalThis.CommunityReactionsExtension = (() => {
             : new URL(`/scripts/extensions/third-party/${MODULE_NAME}/`, window.location.href).href;
     })();
     const EXTENSION_CACHE_VERSION = (() => {
-        const fallbackVersion = '261207';
+        const fallbackVersion = '2612072';
         if (!EXTENSION_ENTRY_URL) {
             return fallbackVersion;
         }
@@ -1242,6 +1242,15 @@ globalThis.CommunityReactionsExtension = (() => {
         return modal;
     }
 
+    function createCommentInput(extraClass = '', appendAnchor) {
+        const modal = document.createElement('div');
+        modal.className = ['crx-daum-comment-input', extraClass].filter(Boolean).join(' ');
+        modal.innerHTML = `<input class="crx-daum-comment-field" type="text" placeholder="댓글을 입력하세요.">
+                <button class="crx-daum-comment-submit" type="button" aria-label="댓글 작성">등록</button>`
+        appendAnchor.appendChild(modal);
+        return modal;
+    }
+
     function closePostEditor() {
         state.postEditorModal?.remove();
         state.postEditorModal = null;
@@ -1465,7 +1474,7 @@ globalThis.CommunityReactionsExtension = (() => {
                 return;
             }
 
-            const everytimeCommentSubmit = event.target.closest?.('.crx-everytime-comment-submit');
+            const everytimeCommentSubmit = event.target.closest?.('#everytime-comment-submit');
             if (everytimeCommentSubmit) {
                 event.preventDefault();
                 event.stopPropagation();
@@ -5875,7 +5884,7 @@ globalThis.CommunityReactionsExtension = (() => {
                 return;
             }
 
-            const everytimeCommentSubmit = event.target.closest?.('.crx-everytime-comment-submit');
+            const everytimeCommentSubmit = event.target.closest?.('#everytime-comment-submit');
             if (everytimeCommentSubmit) {
                 event.preventDefault();
                 event.stopPropagation();
@@ -6080,13 +6089,11 @@ globalThis.CommunityReactionsExtension = (() => {
         }
 
         closeCommentWriteModal();
-        const modal = createModal(templates.buildCommentWriteHtml(), 'crx-comment-write-modal');
+        const appendAnchor = document.body.querySelector('#crx-post-list');
+        const modal = createCommentInput('', appendAnchor);
         state.commentWriteModal = modal;
-        const root = modal.querySelector('.crx-comment-write');
-        modal.querySelector('.crx-modal-backdrop').addEventListener('click', closeCommentWriteModal);
-        root.querySelector('#crx-cancel-comment-write').addEventListener('click', closeCommentWriteModal);
-        root.querySelector('#crx-submit-comment-write').addEventListener('click', () => {
-            const content = root.querySelector('#crx-write-comment-content')?.value || '';
+        modal.querySelector('.crx-daum-comment-submit').addEventListener('click', () => {
+            const content = modal.querySelector('.crx-daum-comment-field')?.value || '';
             closeCommentWriteModal();
             void submitUserComment(postKey, content, targetReplyId);
         });
@@ -6208,7 +6215,25 @@ globalThis.CommunityReactionsExtension = (() => {
                 newComment.content = trimmed;
             }
 
-            const targetIndex = targetReplyId ? replies.findIndex(reply => reply.id === targetReplyId) : -1;
+            let targetIndex = targetReplyId ? replies.findIndex(reply => reply.id === targetReplyId) : -1;
+            console.log('targetIndex:'+targetIndex);
+            console.log(replies);
+            console.log(targetReplyId);
+            if(targetReplyId) {
+                for (let t = targetIndex + 1; t < replies.length; t++) {
+                    if (t === replies.length) {
+                        targetIndex = -1;
+                        break;
+                    }
+                    console.log('t:',t);
+                    console.log('reply:', replies[t]);
+                    if (!replies[t]?.is_reply) {
+                        targetIndex = t - 1;
+                        console.log('new targetIndex:'+targetIndex);
+                        break;
+                    }
+                }
+            }
             if (targetIndex >= 0) {
                 replies.splice(targetIndex + 1, 0, newComment);
             } else {
@@ -6217,7 +6242,7 @@ globalThis.CommunityReactionsExtension = (() => {
             post.replies_count = replies.length;
             bumpResultNow(result, newComment.created_at);
             await updateResult(result);
-            toastr.success('댓글을 작성했습니다. 추가 댓글이 곧 생성됩니다.');
+            toastr.success('댓글을 작성했습니다. 반응을 기다려주세요.');
 
             if (state.viewerModal && state.boardDetailPostKey === postKey) {
                 renderBoardDetail();
@@ -6337,23 +6362,20 @@ globalThis.CommunityReactionsExtension = (() => {
 
     function toggleEverytimeInlineCompose(replyElement, postKey, replyId) {
         const existing = replyElement.nextElementSibling;
-        if (existing?.classList?.contains('crx-everytime-inline-compose')) {
+        if (existing?.classList?.contains('crx-everytime-comment-input')) {
             existing.remove();
             return;
         }
         replyElement.parentElement?.querySelectorAll('.crx-everytime-inline-compose').forEach(node => node.remove());
         const box = document.createElement('div');
-        box.className = 'crx-everytime-inline-compose';
-        box.innerHTML = '<textarea class="crx-everytime-inline-compose-field" placeholder="답댓글을 입력하세요."></textarea>'
-            + '<div class="crx-everytime-inline-compose-actions">'
-            + '<button class="crx-everytime-inline-compose-cancel" type="button">취소</button>'
-            + '<button class="crx-everytime-inline-compose-submit" type="button">작성</button>'
-            + '</div>';
+        box.className = 'crx-everytime-comment-input reply-comment';
+        box.innerHTML = '<span><i class="fa-regular fa-square-check"></i> 익명</span>'
+            + '<input class="crx-everytime-comment-field" type="text" placeholder="답댓글을 입력하세요.">'
+            + '<button class="crx-everytime-comment-submit" type="button" aria-label="댓글 작성"><i class="fa-regular fa-paper-plane"></i></button>';
         replyElement.insertAdjacentElement('afterend', box);
-        box.querySelector('.crx-everytime-inline-compose-field')?.focus();
-        box.querySelector('.crx-everytime-inline-compose-cancel').addEventListener('click', () => box.remove());
-        box.querySelector('.crx-everytime-inline-compose-submit').addEventListener('click', () => {
-            const content = box.querySelector('.crx-everytime-inline-compose-field')?.value || '';
+        box.querySelector('.crx-everytime-comment-field')?.focus();
+        box.querySelector('.crx-everytime-comment-submit').addEventListener('click', () => {
+            const content = box.querySelector('.crx-everytime-comment-field')?.value || '';
             box.remove();
             void submitUserComment(postKey, content, replyId);
         });

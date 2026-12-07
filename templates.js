@@ -1358,7 +1358,7 @@ globalThis.CommunityReactionsTemplates = (() => {
                 <div class="crx-everytime-comment-input" data-post-key="${escapeHtml(postKey)}">
                     <span><i class="fa-regular fa-square-check"></i> 익명</span>
                     <input class="crx-everytime-comment-field" type="text" placeholder="댓글을 입력하세요.">
-                    <button class="crx-everytime-comment-submit" type="button" aria-label="댓글 작성"><i class="fa-regular fa-paper-plane"></i></button>
+                    <button id="everytime-comment-submit" class="crx-everytime-comment-submit" type="button" aria-label="댓글 작성"><i class="fa-regular fa-paper-plane"></i></button>
                 </div>
             </div>
         </article>

@@ -3,7 +3,7 @@
     "loading_order": 101,
     "requires": [],
     "optional": ["connection-manager"],
-    "js": "index.js?v=20261207",
+    "js": "index.js?v=202612072",
     "author": "blank242",
     "version": "2.1",
     "homePage": "",
