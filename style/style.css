@@ -322,15 +322,21 @@
 }
 
 .crx-icon-button.crx-write {
+    display: none;
     position: absolute;
     bottom: 24px;
     right: 24px;
-    width: 46px;
-    height: 46px;
+    width: 46px!important;
+    height: 46px!important;
     background: #df2222;
     color: #ffffff;
     box-shadow: 2px 2px 12px rgba(0, 0, 0, 0.2);
     z-index: 1;
+}
+
+.crx-post-list:has(article[class*="twitter-post"]) + .crx-write,
+.crx-post-list:has(article[class*="list-item"]) + .crx-write {
+    display: block;
 }
 
 .crx-back-home-button {
@@ -1614,8 +1620,8 @@
     height: 32px;
     border-radius: 7px;
     background:
-        radial-gradient(circle at 50% 38%, #ffffff 0 20%, transparent 21%),
-        radial-gradient(ellipse at 50% 82%, #ffffff 0 31%, transparent 32%),
+        radial-gradient(circle at 50% 48%, #ffffff 0 30%, transparent 31%),
+        radial-gradient(circle at 50% 96%, #ffffff 0 30%, transparent 31%),
         #d4dcdf;
 }
 
@@ -1690,21 +1696,35 @@
 .crx-everytime-reply {
     position: relative;
     display: grid;
-    grid-template-columns: 32px minmax(0, 1fr);
-    gap: 9px;
-    padding: 11px 18px 10px;
+    grid-template-rows: 28px minmax(0, 1fr);
+    gap: 6px;
+    padding: 10px 18px;
     border-bottom: 1px solid #eeeeee;
     background: #ffffff;
 }
 
-.crx-everytime-reply.is-reply {
-    grid-template-columns: 18px 28px minmax(0, 1fr);
-    padding-left: 22px;
-    background: #fafafa;
+.crx-everytime-reply:has(+ .is-reply) {
+    border-bottom: 0;
 }
 
-.crx-everytime-reply.is-reply .crx-everytime-reply-body {
-    grid-column: 3;
+.crx-everytime-reply.is-reply {
+    grid-template-columns: 18px minmax(0, 1fr);
+    grid-template-rows: auto;
+    padding-top: 0;
+    &:not(:last-child) {
+        border-bottom: 0;
+    }
+}
+
+.crx-everytime-reply-wrap {
+    position: relative;
+    display: grid;
+    grid-template-rows: 28px minmax(0, 1fr);
+    gap: 6px;
+    padding: 8px;
+    border-bottom: 1px solid #eeeeee;
+    background: #0000000a;
+    border-radius: 6px;
 }
 
 .crx-everytime-reply-mark {
@@ -1714,6 +1734,13 @@
     font-size: 0.95rem;
     font-weight: 400;
     line-height: 1;
+    transform: rotate(90deg);
+}
+
+.crx-everytime-reply-header {
+    display: flex;
+    gap: 10px;
+    width: 100%;
 }
 
 .crx-everytime-reply-avatar {
@@ -1724,10 +1751,11 @@
 
 .crx-everytime-reply-top {
     display: flex;
-    justify-content: space-between;
     gap: 8px;
     align-items: center;
+    width: 100%;
     min-height: 22px;
+    justify-content: space-between;
 }
 
 .crx-everytime-reply-author {
@@ -1737,22 +1765,32 @@
 }
 
 .crx-everytime-reply-actions {
-    display: inline-flex;
+    display: grid;
     align-items: center;
     justify-content: center;
-    gap: 7px;
-    min-width: 84px;
-    height: 22px;
     border-radius: 5px;
-    background: #fafafa;
-    color: #b8b8b8;
+    background: #0000000a;
+    color: #cdcdcd;
     font-size: 0.72rem;
+    grid-auto-flow: column;
+    grid-auto-columns: max-content;
+    padding: 6px 10px;
 }
 
-.crx-everytime-reply-actions span {
-    width: 1px;
-    height: 11px;
-    background: #e4e4e4;
+.crx-everytime-reply-actions > *:not(:last-child) {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    width: auto;
+    &::after {
+        content: '';
+        display: block;
+        width: 2px;
+        height: 10px;
+        margin: 0 10px;
+        background: #e4e4e4;
+        flex: 1 0 2px;
+    }
 }
 
 .crx-everytime-reply-comment,

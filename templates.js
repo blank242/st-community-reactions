@@ -909,8 +909,8 @@ globalThis.CommunityReactionsTemplates = (() => {
 
         function isSameLocalDay(a, b) {
             return a.getFullYear() === b.getFullYear()
-        && a.getMonth() === b.getMonth()
-        && a.getDate() === b.getDate();
+                && a.getMonth() === b.getMonth()
+                && a.getDate() === b.getDate();
         }
 
         function isSameLocalYear(a, b) {
@@ -1372,18 +1372,22 @@ globalThis.CommunityReactionsTemplates = (() => {
             const createdAtLabel = formatEverytimeDetailDate(reply.created_at);
 
             return `
-        <div class="crx-everytime-reply ${reply.is_reply ? 'is-reply' : ''}" data-post-key="${escapeHtml(postKey)}" data-reply-id="${escapeHtml(reply.id)}">
-            ${reply.is_reply ? '<span class="crx-everytime-reply-mark">ㄴ</span>' : ''}
-            <span class="crx-everytime-avatar crx-everytime-reply-avatar" aria-hidden="true"></span>
-            <div class="crx-everytime-reply-body">
+        <div class="crx-everytime-reply${reply.is_reply ? ' is-reply' : ''}" data-post-key="${escapeHtml(postKey)}" data-reply-id="${escapeHtml(reply.id)}">
+            ${reply.is_reply ? '<span class="crx-everytime-reply-mark"><i class="fa-solid fa-arrow-turn-up"></i></span>' : ''}
+            ${reply.is_reply ? '<div class="crx-everytime-reply-wrap">' : ''}
+            <div class="crx-everytime-reply-header">
+                <span class="crx-everytime-avatar crx-everytime-reply-avatar" aria-hidden="true"></span>
                 <div class="crx-everytime-reply-top">
                     <span class="crx-everytime-reply-author${isAuthorComment ? ' is-author' : ''}">${escapeHtml(author)}</span>
-                    <span class="crx-everytime-reply-actions">${reply.is_reply ? '' : '<button class="crx-everytime-reply-comment" type="button" aria-label="답댓글"><i class="fa-regular fa-comment"></i></button>'}<i class="fa-regular fa-thumbs-up" aria-hidden="true"></i><button class="crx-everytime-reply-more" type="button" aria-label="더보기"><i class="fa-solid fa-ellipsis-vertical"></i></button></span>
+                    <span class="crx-everytime-reply-actions">${reply.is_reply ? '' : '<button class="crx-everytime-reply-comment" type="button" aria-label="답댓글"><i class="fa-solid fa-comment"></i></button>'}<i class="fa-solid fa-thumbs-up" aria-hidden="true"></i><button class="crx-everytime-reply-more" type="button" aria-label="더보기"><i class="fa-solid fa-ellipsis-vertical"></i></button></span>
                 </div>
+            </div>
+            <div class="crx-everytime-reply-body">
                 <div class="crx-content crx-everytime-reply-content crx-translated">${escapeHtml(translated)}</div>
                 ${renderOriginalContent(original, 'crx-content crx-everytime-reply-content crx-original')}
                 <div class="crx-everytime-reply-date">${escapeHtml(createdAtLabel)}${reply.likes ? ` <span><i class="fa-regular fa-thumbs-up"></i> ${formatDaumNumber(reply.likes)}</span>` : ''}</div>
             </div>
+            ${reply.is_reply ? '</div>' : ''}
         </div>
     `;
         }
