@@ -25,7 +25,7 @@ globalThis.CommunityReactionsExtension = (() => {
             : new URL(`/scripts/extensions/third-party/${MODULE_NAME}/`, window.location.href).href;
     })();
     const EXTENSION_CACHE_VERSION = (() => {
-        const fallbackVersion = '2612062';
+        const fallbackVersion = '261207';
         if (!EXTENSION_ENTRY_URL) {
             return fallbackVersion;
         }
